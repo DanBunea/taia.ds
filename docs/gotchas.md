@@ -73,7 +73,8 @@ row. Mark removed keys `{:deleted true}` and have the save strip them.
 
 ## `data-init` does not re-run on a morph with an unchanged value
 
-RC8 re-applies an attribute plugin only when the attribute's **value** changed. If a `data-init`
+Datastar re-applies an attribute plugin only when the attribute's **value** changed (a morph
+leaves an attribute whose value is the same untouched). If a `data-init`
 does client-side post-processing (timezone formatting, say), make its value differ whenever the
 element's content differs — an inert trailing comment with a hash of the rendered state. Prefer that
 over a clock nonce so the render stays pure.
@@ -108,11 +109,34 @@ If a connected render shows something that only exists in the pushed event (a du
 transient flag) and the next request re-renders from persisted data, the detail disappears a
 second later. Persist it, or make the re-render path produce it too.
 
-## RC8 never reopens a cleanly closed stream
+## Datastar never reopens a cleanly closed stream
 
 See [Connected components](connected-components.md#the-reconnect-watchdog). Also: a late close of
 an *old* stream must not evict a reconnected one — the registry removal is identity-guarded for
 that reason. Keep it that way if you touch it.
+
+## Requests with the same method and URL cancel each other, page-wide
+
+Since Datastar 1.0, a request (`auto` cancellation) aborts any earlier one with the same method and
+the same URL, whichever element sent it. RC8 only aborted earlier requests from the same element.
+Two rows whose "delete" posts the same URL and carries the row id in a signal cancel each other on
+a quick double click: put the id in the URL (`destroy?id=…`, as the TodoMVC example does). Two
+elements that open the same connection abort each other's stream. Open each connection from one
+element. A request with its own `AbortController` as `requestCancellation` is outside this rule.
+
+## Removing an element does not abort its stream
+
+Neither `auto` cancellation nor your own `AbortController` aborts a fetch when the element that
+started it leaves the DOM. Only `requestCancellation: 'cleanup'` does. A connection opened from
+an element that a re-render removes stays open until the server supersedes or closes it. Open
+connections from an element that lives as long as the page (the mount wrapper).
+
+## A morph that changes a bound input's value updates its signal
+
+Since Datastar 1.0, when a morph changes an input's `value` or `checked` (or a textarea's or an
+option's `selected`), it dispatches `datastar-prop-change`, and `data-bind` writes the new value into
+the bound signal. A render that puts a `value` on a bound input now overwrites what the signal
+held. RC8 left the signal alone. `data-on:change` does not fire on a morph, in either version.
 
 ## A UI that never gets the end of a burst
 

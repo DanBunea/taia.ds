@@ -1,5 +1,45 @@
 # Changelog
 
+## 0.5.0 — unreleased
+
+Datastar 1.0.5 (the bundled `datastar.js`) with the Clojure SDK 1.0.0-RC13, and three reconnect
+fixes. Each fix came with a test that reproduced the bug first (`e2e/tests/sse-reconnect.spec.ts`,
+`e2e/tests/live-counter.spec.ts`; `helpers/connections.ts` counts a page's connections).
+
+### Upgrading from 0.4.x
+
+- Nothing to change in a taia.ds app: the API is the same, and `datastar.js` and `sse-reconnect.js`
+  come from the jar.
+- Datastar's own 1.0 changes reach your markup. Same method + same URL now cancel each other
+  page-wide (RC8: per element). The retry options changed. A morph that changes a bound input's
+  value updates its signal. See [Gotchas](docs/gotchas.md) and, coming from an app on RC8,
+  [Migrating](docs/migration.md#coming-from-an-app-on-datastar-rc8).
+
+### Fixes
+
+- **Re-opening a live connection no longer loops.** Datastar dispatches the new fetch's `started`
+  before the replaced one's `finished`, so the watchdog took the replacement for a death and
+  reconnected 2 s later, replacing the live stream again, forever. On RC8, one `ds-reconnect` on a
+  live stream opened 5 connections in 6.5 s. `sse-reconnect.js` now counts in-flight fetches per
+  element. It also no longer reconnects twice when retries run out (`retries-failed` and
+  `finished`).
+- **A replaced stream is closed.** A new connection under the same (component-id, user) used to
+  stop the old flow but leave the old stream open, unregistered (no pushes, no heartbeat), until
+  the server's idle timeout. If that ended in an error, Datastar retried it with its old URL and
+  took the slot back. The replaced stream now gets a `datastar-nds-superseded` event and is
+  closed, on a virtual thread of its own. With Datastar 1.0 this matters on one element too: a
+  connection re-opened with a different URL no longer cancels the old one by itself.
+- **Two tabs of the same user don't fight over the connection.** A superseded stream's element goes
+  dormant instead of reconnecting. It takes the connection back when its tab becomes visible or
+  its window gets focus.
+
+### Other changes
+
+- The e2e console guard drops RC8's retry messages: Datastar 1.x reports retries as events, and
+  gives up with a `FetchFailed` `pageerror`, which is never ignored.
+- Docs no longer describe Datastar by RC8 behaviour. `sse-reconnect.js` no longer claims Datastar
+  reopens a cleanly closed stream: it never does.
+
 ## 0.4.1 — 2026-11-26
 
 - Fix: a full per-user write queue closes the stream instead of only unregistering it. Before, the

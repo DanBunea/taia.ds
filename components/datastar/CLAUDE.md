@@ -25,5 +25,6 @@ Server-side UI component framework (LiveView-style) over [Datastar](https://data
 - Signals: `:memory` (persistent state) and `:state` (FSM keyword) round-trip as JSON via `data-signals`.
 - `send-ui!` queues component responses for async SSE delivery to a (component-id, user-id) pair — the fan-out primitive for server-initiated pushes. `send-event!` sends an EVENT to that connection's flow instead (rendered by the component's own render fn).
 - `!connections` is `{component-id {user-id {:sse-gen :flow}}}`; whoever removes an entry (on-close, stale write, reconnect) stops its flow.
+- A reconnect that replaces an entry with another stream supersedes the old one (`supersede-stream!`: a `datastar-nds-superseded` event, then a close, on a virtual thread of its own). `sse-reconnect.js` reads the event and leaves that element dormant until its tab gets focus or becomes visible — keep the two in step.
 - Static assets: `resources/datastar/js/{datastar.js,sse-reconnect.js}`, served by consumers with `(wrap-resource handler "datastar")` at `/js/...`.
 - Tests are inline RCF `(tests …)` blocks; run with `bb test`.

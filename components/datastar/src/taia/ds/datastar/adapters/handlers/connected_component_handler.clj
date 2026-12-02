@@ -24,6 +24,7 @@
    [taia.ds.datastar.adapters.handlers.response :refer [send-effect!]]
    [starfederation.datastar.clojure.adapter.ring :refer [->sse-response on-open on-close]]
    [starfederation.datastar.clojure.api :as d*]
+   [starfederation.datastar.clojure.api.sse :as sse]
    [dev.onionpancakes.chassis.compiler :as hc]
    [dev.onionpancakes.chassis.core :as h]
    [clojure.core.async :refer [chan close! <!! put! offer!]]
@@ -419,11 +420,81 @@
    (spy/not-called? traced-write) := true
    (spy/not-called? close-stale-stream!) := true))
 
+(def superseded-event
+  "The SSE event a replaced stream gets just before the server closes it.
+   Datastar forwards any `datastar…` event to `document` as a `datastar-fetch`
+   whose type is the event name (its own plugins ignore names they don't know);
+   sse-reconnect.js reads this one as \"another connection took this one over\"
+   and does not reconnect the element until its tab gets the user's attention
+   again. Without it, two tabs of the same user on the same component-id would
+   take the connection from each other every couple of seconds."
+  "datastar-nds-superseded")
+
+(defn- start-virtual!
+  "Runs f on a virtual thread of its own. A seam: the tests run f inline."
+  [f]
+  (Thread/startVirtualThread f))
+
+(defn- supersede-stream!
+  "Tells a replaced stream it was superseded, then closes it. Without the close
+   the stream stays open, unregistered — no pushes, no heartbeat — until the
+   server's idle timeout; if that ends it with an error, Datastar retries it
+   with its old URL and takes the registry slot back. A cleanly closed stream is
+   never retried.
+   On a virtual thread of its own, never the caller's (the new stream's
+   on-open) nor the user's write queue: a write to a half-dead socket holds the
+   generator's lock until the socket times out. A send or close that throws (the
+   socket is already gone) is swallowed; the close is attempted either way."
+  [component-id user-id sse-gen]
+  (start-virtual!
+   (fn []
+     (try
+       (sse/send-event! sse-gen superseded-event ["reason superseded"])
+       (catch Throwable e
+         (log/trace ::superseded-send-failed
+                    [:component-id component-id :user-id user-id :error (.getMessage e)]
+                    nil)))
+     (try
+       (d*/close-sse! sse-gen)
+       (catch Throwable e
+         (log/trace ::superseded-close-failed
+                    [:component-id component-id :user-id user-id :error (.getMessage e)]
+                    nil))))))
+
+(tests
+ "supersede-stream!: the stream gets the superseded event, then is closed — on
+  a thread of its own"
+ (def ^:private !order (atom []))
+ (with-redefs [start-virtual!  (spy/spy (fn [f] (f)))
+               sse/send-event! (spy/spy (fn [_ event _] (swap! !order conj event)))
+               d*/close-sse!   (spy/spy (fn [_] (swap! !order conj :closed)))]
+   (reset! !order [])
+   (supersede-stream! "cid-1" "u1" ::sse-old)
+   (spy/called-once? start-virtual!) := true
+   (spy/called-once-with? sse/send-event! ::sse-old "datastar-nds-superseded" ["reason superseded"]) := true
+   (spy/called-once-with? d*/close-sse! ::sse-old) := true
+   @!order := ["datastar-nds-superseded" :closed])
+
+ "supersede-stream!: a send that throws (the socket is gone) still closes the
+  stream"
+ (with-redefs [start-virtual!  (fn [f] (f))
+               sse/send-event! (spy/spy (fn [& _] (throw (ex-info "Broken pipe" {}))))
+               d*/close-sse!   (spy/spy)]
+   (supersede-stream! "cid-1" "u1" ::sse-old)
+   (spy/called-once-with? d*/close-sse! ::sse-old) := true)
+
+ "supersede-stream!: a close that throws is swallowed"
+ (with-redefs [start-virtual!  (fn [f] (f))
+               sse/send-event! (spy/spy)
+               d*/close-sse!   (spy/spy (fn [_] (throw (ex-info "Broken pipe" {}))))]
+   (supersede-stream! "cid-1" "u1" ::sse-old) := nil))
+
 (defn register-connection!
   "Registers sse-gen (and its component flow, when given) under
-   (component-id, user-id). A reconnect replaces the previous entry; the
+   (component-id, user-id). A reconnect replaces the previous entry: the
    replaced entry's flow is stopped here, since its stream's late on-close
-   will no longer match the registry."
+   will no longer match the registry, and its stream — when it is another one
+   — is superseded (told, then closed: `supersede-stream!`)."
   ([component component-id sse-gen logged-user]
    (register-connection! component component-id sse-gen logged-user nil))
   ([_component component-id sse-gen logged-user component-flow]
@@ -434,7 +505,60 @@
          prior   (get-in old [component-id user-id])]
      (when (and prior (not (identical? (:flow prior) component-flow)))
        (stop-flow-of! prior))
+     (when (and prior (not (identical? (:sse-gen prior) sse-gen)))
+       (supersede-stream! component-id user-id (:sse-gen prior)))
      nil)))
+
+(tests
+ "register-connection!: a first connect registers the stream and its flow, and
+  ensures the user's write channel"
+ (reset! !connections {})
+ (with-redefs [ensure-user-chan! (spy/spy)
+               stop-flow-of!     (spy/spy)
+               supersede-stream! (spy/spy)]
+   (register-connection! :comp "cid-1" ::sse-a {:user/id "user-a"} ::flow-a) := nil
+   @!connections := {"cid-1" {"user-a" {:sse-gen ::sse-a :flow ::flow-a}}}
+   (spy/called-once-with? ensure-user-chan! "user-a") := true
+   (spy/not-called? stop-flow-of!) := true
+   (spy/not-called? supersede-stream!) := true)
+
+ "register-connection!: without a flow (4 args) the entry's :flow is nil"
+ (reset! !connections {})
+ (with-redefs [ensure-user-chan! (spy/spy)
+               stop-flow-of!     (spy/spy)
+               supersede-stream! (spy/spy)]
+   (register-connection! :comp "cid-1" ::sse-a {:user/id "user-a"}) := nil
+   @!connections := {"cid-1" {"user-a" {:sse-gen ::sse-a :flow nil}}})
+
+ "register-connection!: a reconnect (a new stream under the same key) replaces
+  the entry, stops the replaced entry's flow and supersedes its stream"
+ (reset! !connections {"cid-1" {"user-a" {:sse-gen ::sse-old :flow ::flow-old}}})
+ (with-redefs [ensure-user-chan! (spy/spy)
+               stop-flow-of!     (spy/spy)
+               supersede-stream! (spy/spy)]
+   (register-connection! :comp "cid-1" ::sse-new {:user/id "user-a"} ::flow-new) := nil
+   @!connections := {"cid-1" {"user-a" {:sse-gen ::sse-new :flow ::flow-new}}}
+   (spy/called-once-with? stop-flow-of! {:sse-gen ::sse-old :flow ::flow-old}) := true
+   (spy/called-once-with? supersede-stream! "cid-1" "user-a" ::sse-old) := true)
+
+ "register-connection!: re-registered with the same flow → that flow keeps
+  running; the other stream is still superseded"
+ (reset! !connections {"cid-1" {"user-a" {:sse-gen ::sse-old :flow ::flow-a}}})
+ (with-redefs [ensure-user-chan! (spy/spy)
+               stop-flow-of!     (spy/spy)
+               supersede-stream! (spy/spy)]
+   (register-connection! :comp "cid-1" ::sse-new {:user/id "user-a"} ::flow-a) := nil
+   (spy/not-called? stop-flow-of!) := true
+   (spy/called-once-with? supersede-stream! "cid-1" "user-a" ::sse-old) := true)
+
+ "register-connection!: the same stream registered again → nothing to supersede"
+ (reset! !connections {"cid-1" {"user-a" {:sse-gen ::sse-a :flow ::flow-old}}})
+ (with-redefs [ensure-user-chan! (spy/spy)
+               stop-flow-of!     (spy/spy)
+               supersede-stream! (spy/spy)]
+   (register-connection! :comp "cid-1" ::sse-a {:user/id "user-a"} ::flow-new) := nil
+   (spy/not-called? supersede-stream!) := true)
+ (reset! !connections {}))
 
 (defn unregister-connection! [component component-id sse-gen logged-user]
   (let [user-id (:user/id logged-user)]
@@ -512,6 +636,29 @@
 
 ;;; Send infrastructure
 
+(defn- enqueue-patch!
+  "Enqueues one patch effect on the target user's write channel. A write that
+   fails logs `failed-event` and removes the connection of THAT sse-gen —
+   identity-guarded, so a newer registered stream stays in place."
+  [failed-event {:keys [component-id user-id sse-gen]} patch]
+  (enqueue-write! component-id user-id sse-gen
+                  (fn []
+                    (try
+                      (send-effect! sse-gen patch)
+                      (catch Throwable e
+                        (log/trace failed-event
+                                   [:component-id component-id
+                                    :user-id user-id
+                                    :error (.getMessage e)]
+                                   nil)
+                        (remove-connection-if-current! component-id user-id sse-gen))))))
+
+(defn- connected-targets
+  "Every stream connected under component-id, as enqueue-patch! targets."
+  [component-id]
+  (for [[uid entry] (get @!connections component-id)]
+    {:component-id component-id :user-id uid :sse-gen (:sse-gen entry)}))
+
 (defn send-replies!
   "Dispatches a seq of component-responses to a single SSE client.
    Each response is a vector like [:patch elements options].
@@ -521,44 +668,17 @@
    - :patch    — send to this specific user only
    - :broadcast — send to ALL users currently connected under component-id"
   [component-id user-id sse-gen component-responses]
-  (let [valid-component-responses (filter first component-responses)]
-    (doseq [[effect-name & effect-args] valid-component-responses]
+  (doseq [[effect-name elements options :as response] (filter first component-responses)]
+    (let [patch [:patch elements (or options {})]]
       (case effect-name
-        :patch
-        (let [[elements options] effect-args]
-          (enqueue-write! component-id user-id sse-gen
-                          (fn []
-                            (try
-                              (send-effect! sse-gen [:patch elements (or options {})])
-                              (catch Throwable e
-                                (log/trace ::patch-write-failed
-                                           [:component-id component-id
-                                            :user-id user-id
-                                            :error (.getMessage e)]
-                                           nil)
-                                (remove-connection-if-current! component-id user-id sse-gen))))))
-
-        :broadcast
-        (let [[elements options] effect-args
-              user-sse-pairs (map (fn [[uid entry]] [uid (:sse-gen entry)])
-                                  (get @!connections component-id))]
-          (doseq [[uid usse-gen] user-sse-pairs]
-            (enqueue-write! component-id uid usse-gen
-                            (fn []
-                              (try
-                                (send-effect! usse-gen [:patch elements (or options {})])
-                                (catch Throwable e
-                                  (log/trace ::broadcast-write-failed
-                                             [:component-id component-id
-                                              :user-id uid
-                                              :error (.getMessage e)]
-                                             nil)
-                                  (remove-connection-if-current! component-id uid usse-gen)))))))
-
-        ;; Default case - log unknown effect
+        :patch     (enqueue-patch! ::patch-write-failed
+                                   {:component-id component-id :user-id user-id :sse-gen sse-gen}
+                                   patch)
+        :broadcast (doseq [target (connected-targets component-id)]
+                     (enqueue-patch! ::broadcast-write-failed target patch))
         (log/trace ::unknown-effect
                    [:effect-name effect-name
-                    :effect-args effect-args]
+                    :effect-args (rest response)]
                    nil)))))
 
 (tests
@@ -852,23 +972,29 @@
 (defn- run-through-flow!
   "Puts the request's event on the connection flow's in-chan with a reply
    promise and waits for its render (see `process-event/await-render`). Returns nil
-   when the flow's in-chan is already closed."
-  [{:keys [in-chan]} req component component-id event-name]
+   when the flow's in-chan is already closed. Takes the flow merged with the
+   connection (`connection-of`): the flow's :in-chan, the request's :req
+   :component :component-id :event-name."
+  [{:keys [in-chan req component component-id event-name]}]
   (let [reply (promise)]
     (when (put! in-chan (assoc (request/->event-msg req component-id event-name) :reply reply))
       (process-event/await-render reply component event-name))))
 
 (tests
+ (def ^:private bump-conn
+   {:req          {:path-params {:component "cc" :component-id "cc1" :event "bump"}
+                   :params      {:logged-user {:user/id "u1"}}}
+    :component    :cc
+    :component-id "cc1"
+    :event-name   "bump"
+    :logged-user  {:user/id "u1"}})
+
  "run-through-flow!: puts the request's event, with a reply promise, on the
   flow's in-chan and waits for its render"
  (def ^:private open-in (chan 1))
  (with-redefs [request/->event-msg        (spy/spy (constantly {:event ["bump" {}]}))
                process-event/await-render (spy/spy (constantly {:html [:p "1"]}))]
-   (run-through-flow! {:in-chan open-in}
-                      {:path-params {:component "cc" :component-id "cc1" :event "bump"}
-                       :params      {:logged-user {:user/id "u1"}}}
-                      :cc "cc1" "bump")
-   := {:html [:p "1"]}
+   (run-through-flow! (assoc bump-conn :in-chan open-in)) := {:html [:p "1"]}
    (spy/called-once-with? request/->event-msg
                           {:path-params {:component "cc" :component-id "cc1" :event "bump"}
                            :params      {:logged-user {:user/id "u1"}}}
@@ -883,18 +1009,15 @@
  (close! closed-in)
  (with-redefs [request/->event-msg        (spy/spy (constantly {:event ["bump" {}]}))
                process-event/await-render (spy/spy)]
-   (run-through-flow! {:in-chan closed-in}
-                      {:path-params {:component "cc" :component-id "cc1" :event "bump"}
-                       :params      {:logged-user {:user/id "u1"}}}
-                      :cc "cc1" "bump")
-   := nil
+   (run-through-flow! (assoc bump-conn :in-chan closed-in)) := nil
    (spy/not-called? process-event/await-render) := true))
 
 (defn- open-flow!
   "on-open's work: start the component's long-lived flow, register it with
    the stream, start draining it, then run the connect's event (INIT) through
-   it and send that render down the stream."
-  [req component component-id event-name sse-gen logged-user]
+   it and send that render down the stream. `conn` is the connect request as
+   `connection-of` reads it."
+  [{:keys [component component-id event-name logged-user] :as conn} sse-gen]
   (let [user-id (:user/id logged-user)
         cf      (process-event/start-flow!
                  (assoc (discovery/resolve-component component nil)
@@ -907,21 +1030,29 @@
       :event event-name]
      (register-connection! component component-id sse-gen logged-user cf))
     (start-drain! component-id user-id sse-gen cf)
-    (some-> (run-through-flow! cf req component component-id event-name)
+    (some-> (run-through-flow! (merge cf conn))
             (assoc :sse-gen sse-gen)
             send-html-to-sse!)))
 
 (tests
+ (def ^:private init-conn
+   {:req          {:params {:logged-user {:user/id "u1"}}}
+    :component    :cc
+    :component-id "cc1"
+    :event-name   "INIT"
+    :logged-user  {:user/id "u1"}})
+ (def ^:private init-flow {:flow ::flow :in-chan ::in-chan :out-chan ::out-chan})
+
  "open-flow!: starts the component's flow, registers it with
   the stream, starts draining it, runs the connect's event (INIT) through it
   and sends that render down the stream"
  (with-redefs [discovery/resolve-component (spy/spy (constantly {:machine-var ::machine :component-fn-var ::view}))
-               process-event/start-flow!   (spy/spy (constantly ::flow))
+               process-event/start-flow!   (spy/spy (constantly init-flow))
                register-connection!        (spy/spy)
                start-drain!                (spy/spy)
                run-through-flow!           (spy/spy (constantly {:html [:p "0"]}))
                send-html-to-sse!           (spy/spy (constantly ::sent))]
-   (open-flow! {:params {:logged-user {:user/id "u1"}}} :cc "cc1" "INIT" ::sse-1 {:user/id "u1"}) := ::sent
+   (open-flow! init-conn ::sse-1) := ::sent
    (spy/called-once-with? discovery/resolve-component :cc nil) := true
    (spy/called-once-with? process-event/start-flow!
                           {:machine-var    ::machine
@@ -929,20 +1060,20 @@
                            :component-name :cc
                            :component-id   "cc1"})
    := true
-   (spy/called-once-with? register-connection! :cc "cc1" ::sse-1 {:user/id "u1"} ::flow) := true
-   (spy/called-once-with? start-drain! "cc1" "u1" ::sse-1 ::flow) := true
-   (spy/called-once-with? run-through-flow! ::flow {:params {:logged-user {:user/id "u1"}}} :cc "cc1" "INIT") := true
+   (spy/called-once-with? register-connection! :cc "cc1" ::sse-1 {:user/id "u1"} init-flow) := true
+   (spy/called-once-with? start-drain! "cc1" "u1" ::sse-1 init-flow) := true
+   (spy/called-once-with? run-through-flow! (merge init-flow init-conn)) := true
    (spy/called-once-with? send-html-to-sse! {:html [:p "0"] :sse-gen ::sse-1}) := true)
 
  "open-flow!: no render for INIT (the flow's in-chan already closed) → nothing
   is sent down the stream"
  (with-redefs [discovery/resolve-component (spy/spy (constantly {:machine-var ::machine :component-fn-var ::view}))
-               process-event/start-flow!   (spy/spy (constantly ::flow))
+               process-event/start-flow!   (spy/spy (constantly init-flow))
                register-connection!        (spy/spy)
                start-drain!                (spy/spy)
                run-through-flow!           (spy/spy (constantly nil))
                send-html-to-sse!           (spy/spy)]
-   (open-flow! {:params {:logged-user {:user/id "u1"}}} :cc "cc1" "INIT" ::sse-1 {:user/id "u1"}) := nil
+   (open-flow! init-conn ::sse-1) := nil
    (spy/not-called? send-html-to-sse!) := true))
 
 (defn connections
@@ -998,6 +1129,27 @@
 
 ;;; The connect path's handler
 
+(defn- connection-of
+  "The connect request as the connection it opens: the request itself, the
+   component, its id, the event and the logged user."
+  [req]
+  {:req          req
+   :component    (keyword (get-in req [:path-params :component]))
+   :component-id (get-in req [:path-params :component-id])
+   :event-name   (get-in req [:path-params :event])
+   :logged-user  (get-in req [:params :logged-user])})
+
+(tests
+ "connection-of: reads the component, id, event and user off the connect request"
+ (def ^:private connect-req {:path-params {:component "home.home" :component-id "c1" :event "INIT"}
+                             :params      {:logged-user {:user/id "u1"}}})
+ (connection-of connect-req)
+ := {:req          connect-req
+     :component    :home.home
+     :component-id "c1"
+     :event-name   "INIT"
+     :logged-user  {:user/id "u1"}})
+
 (defn handler-connected-component-connect
   "Async Ring handler for /ds/nds-connect/<component>/<component-id>/<event>,
    on any HTTP method and with any event: every request opens a connection.
@@ -1008,10 +1160,7 @@
    connection is unregistered and its flow stopped. The registered flow is
    what `send-event!` sends to — browser events belong on /ds/nds/…"
   [req respond _raise]
-  (let [component (keyword (get-in req [:path-params :component]))
-        component-id (get-in req [:path-params :component-id])
-        event-name (get-in req [:path-params :event])
-        logged-user (get-in req [:params :logged-user])
+  (let [{:keys [component component-id event-name logged-user] :as conn} (connection-of req)
         ;; Observer bookkeeping for this stream: nil until the open is
         ;; reported, then its token — or ::closed if on-close won the race
         ;; against a slow initial render.
@@ -1030,7 +1179,7 @@
              ;; lives for minutes)
              (observer/observe-event!
               :nds-connect component nil event-name
-              #(open-flow! req component component-id event-name sse-gen logged-user))
+              #(open-flow! conn sse-gen))
              (finally
                ;; reported AFTER the pipeline so discovery has resolved the
                ;; label; a stream that already closed is opened+closed at once
@@ -1083,9 +1232,13 @@
                         :params      {:logged-user {:user/id "u1"}}}) on-open) ::sse) := ::sent
    (spy/calls observer/observe-event!) := [[:nds-connect :home.home nil "INIT" _]]
    (spy/called-once-with? open-flow!
-                          {:path-params {:component "home.home" :component-id "c1" :event "INIT"}
-                           :params      {:logged-user {:user/id "u1"}}}
-                          :home.home "c1" "INIT" ::sse {:user/id "u1"})
+                          {:req          {:path-params {:component "home.home" :component-id "c1" :event "INIT"}
+                                          :params      {:logged-user {:user/id "u1"}}}
+                           :component    :home.home
+                           :component-id "c1"
+                           :event-name   "INIT"
+                           :logged-user  {:user/id "u1"}}
+                          ::sse)
    := true
    (spy/calls observer/connection-opened!) := [[:home.home _]]
    (spy/not-called? observer/connection-closed!) := true)

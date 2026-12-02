@@ -21,10 +21,10 @@ application.
 ## 1. Add the dependency
 
 ```clojure
-io.github.danbunea/taia.ds {:mvn/version "0.4.1"}
+io.github.danbunea/taia.ds {:mvn/version "0.5.0"}
 ```
 
-The jar brings its own `datastar.js` (v1.0.0-RC.8) and `sse-reconnect.js` as classpath resources.
+The jar brings its own `datastar.js` (v1.0.5) and `sse-reconnect.js` as classpath resources.
 
 ## 2. Mount the handlers
 
