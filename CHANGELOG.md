@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.5.0 — unreleased
+## 0.5.0 — 2026-12-02
 
 Datastar 1.0.5 (the bundled `datastar.js`) with the Clojure SDK 1.0.0-RC13, and three reconnect
 fixes. Each fix came with a test that reproduced the bug first (`e2e/tests/sse-reconnect.spec.ts`,
