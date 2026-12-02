@@ -10,8 +10,9 @@
    `<main>` for the children: every child request appends `?user='+$user` so
    the examples app can tell tabs apart (see `taia.ds.examples.core/wrap-logged-user`)
    while broadcast fragments stay user-neutral. A top-level signal rather than
-   `$home.user` because Datastar RC8 drops the closing paren of
-   `@post('…'+$home.user)` when it rewrites a dotted signal path."
+   `$home.user` because Datastar RC8 dropped the closing paren of
+   `@post('…'+$home.user)` when it rewrote a dotted signal path (kept on
+   1.0: one flat signal is simpler anyway)."
   (:require
    [clojure.string :as str]
    [taia.ds.datastar.interface :as ds]

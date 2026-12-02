@@ -5,8 +5,8 @@
         poly/extensions     {:local/root "../../components/extensions"}
 
         org.clojure/clojure        {:mvn/version "1.12.6"}
-        dev.data-star.clojure/sdk  {:mvn/version "1.0.0-RC8"}
-        dev.data-star.clojure/ring {:mvn/version "1.0.0-RC8"}
+        dev.data-star.clojure/sdk  {:mvn/version "1.0.0-RC13"}
+        dev.data-star.clojure/ring {:mvn/version "1.0.0-RC13"}
         dev.onionpancakes/chassis  {:mvn/version "1.0.365"}
         com.cnuernber/charred      {:mvn/version "1.034"}
         ring/ring-core             {:mvn/version "1.15.0"}

@@ -9,8 +9,9 @@
    what this component round-trips) and a page-level `$user`, seeded on
    `<main>` for the children: every child request appends `?user='+$user` so
    the app can tell tabs apart (see `{{top/ns}}.{{main/ns}}.web.core/wrap-logged-user`).
-   A top-level signal rather than `$home.user` because Datastar RC8 drops the
-   closing paren of `@post('…'+$home.user)` when it rewrites a dotted signal path."
+   A top-level signal rather than `$home.user` because Datastar RC8 dropped the
+   closing paren of `@post('…'+$home.user)` when it rewrote a dotted signal path
+   (kept on 1.0: one flat signal is simpler anyway)."
   (:require
    [clojure.string :as str]
    [taia.ds.datastar.interface :as ds]

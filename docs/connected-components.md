@@ -106,11 +106,14 @@ keeps the component's own render fn as the single source of markup.
 
 ## The reconnect watchdog
 
-Datastar RC8 does not reopen a stream that closes cleanly, retries an errored one ten times then
-gives up, and Safari can kill a stream silently. `sse-reconnect.js` (shipped in the jar) watches
-every element marked `data-on:ds-reconnect`, whatever method its fetch uses, and when that fetch
-finishes, fails for good, is restored from BFCache or sees 40 s of silence while the tab is
-visible, dispatches `ds-reconnect` on it. Opt in on the element that opens the connection:
+Datastar never reopens a stream that closes cleanly. It retries an errored one `retryMaxCount`
+(10) times and then gives up, and since 1.0 that budget covers the request's whole life: a
+successful reconnect doesn't refill it. Safari can also kill a stream silently. `sse-reconnect.js`
+(shipped in the jar) watches every element marked `data-on:ds-reconnect`, whatever method its fetch
+uses. When that fetch ends for good (closed, or out of retries), the page is restored from BFCache,
+or the tab becomes visible after 40 s of silence, it dispatches `ds-reconnect` on the element 2 s
+later. It reconnects only if nothing else on the element took over in the meantime. Re-opening a
+live stream replaces it once, it doesn't loop. Opt in on the element that opens the connection:
 
 ```clojure
 [:div {:id                     "live1-mount"
@@ -141,11 +144,21 @@ What a reconnect means on the server:
   milliseconds, so only a dead or stalled one fills it; then the write is dropped, the entry
   removed and the stream closed, because a stream that lost a write is out of step with the
   server. Its fetch ends, and the `data-on:ds-reconnect` marker turns that into a reconnect whose
-  request re-renders from the server's state. Without the marker nothing reopens it: RC8 does not
-  reopen a clean close.
+  request re-renders from the server's state. Without the marker nothing reopens it: Datastar
+  doesn't reopen a clean close.
 - **One stream per `[component-id user-id]`, not per tab.** Two tabs of the same user on the
-  same component-id share the slot: the last connection opened wins, and pushes go to that tab
-  only.
+  same component-id share the slot. The last connection opened wins, and pushes go to that tab
+  only. The stream it replaced is **superseded**: the server sends it a `datastar-nds-superseded`
+  event and closes it, so it doesn't sit open, unregistered, until the idle timeout. The
+  watchdog reads that event and puts the element to sleep instead of reconnecting. Reconnecting
+  would take the slot back, and the two tabs would trade it every 2 s. The sleeping element
+  reconnects (and takes the slot back) when its tab becomes visible or its window gets focus, or
+  when anything on it opens a new request.
+- **Re-opening a connection with another URL is fine.** If an element opens its connection again
+  with a changed query (a session id, a `since`), the server supersedes the element's own older
+  stream. The new one is alive, so the element stays awake. Datastar 1.0 itself cancels a request
+  only when another with the same method and the same URL starts, so without the server's close
+  the old stream would stay open.
 
 ## Observing
 
