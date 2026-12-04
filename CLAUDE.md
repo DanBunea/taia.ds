@@ -45,6 +45,10 @@ refuses to run until all of that agrees (cljdoc reads the README and `docs/` fro
 - `datastar.js` and `dev.data-star.clojure/sdk` versions must match: JS v1.0.5 with SDK 1.0.0-RC13 (the Clojure SDK keeps RC numbering; RC13 targets JS ≥ 1.0.4).
 - Brick-local notes: `components/datastar/CLAUDE.md`.
 
+## CodeScene
+
+After changing code, run `code_health_review` on the changed files. If Code Health drops, fix the issues, run the review again, and use `code_health_score` to confirm the result. Before finishing, run `pre_commit_code_health_safeguard` and only stop when it passes. Before a PR, `analyze_change_set` against `main` must pass its quality gate.
+
 ## Git
 
 - Never add a `Co-Authored-By:` trailer (or any other Claude / AI attribution line) to commit messages or pull request descriptions.

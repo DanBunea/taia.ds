@@ -40,7 +40,11 @@
 
 (defonce ^:private !refreshing (atom #{}))
 
-(defn- tab [ctx] [(:component-id ctx) (get-in ctx [:logged-user :user/id])])
+(defn- tab-key
+  "The tab an event came from: [component-id user-id], the key of `!watched`
+   and of the tab's refresher."
+  [ctx]
+  [(:component-id ctx) (get-in ctx [:logged-user :user/id])])
 
 (defn start-refresher!
   "Unless one already runs for this tab: a REFRESH every `refresh-ms`, with
@@ -49,6 +53,7 @@
    since send-event! reaches the new stream."
   [component-id user-id]
   (let [k [component-id user-id]
+        ;; claim the tab: only the caller that adds it starts the thread
         [before _] (swap-vals! !refreshing conj k)]
     (when-not (contains? before k)
       (Thread/startVirtualThread
@@ -67,13 +72,16 @@
   "INIT: the city from the tab's signals (a reconnect has one), else the
    default; and the tab's refresher."
   [ctx _]
-  (apply start-refresher! (tab ctx))
+  (let [[component-id user-id] (tab-key ctx)]
+    (start-refresher! component-id user-id))
   (-> ctx
       (update-in [:memory :city] #(if (seq %) % default-city))
       (assoc :via "connected")))
 
 (defn- capture-city
-  "The event's `city` param, when it has one, before the invoke reads it."
+  "The action for REFRESH and SEARCH: it records `via`, which event fetched the
+   weather, and takes the event's `city` param, when it has one, into
+   `[:memory :city]`, where the invoke reads it."
   [via]
   (fn [ctx {:keys [city]}]
     (cond-> (assoc ctx :via via)
@@ -85,7 +93,7 @@
   [ctx]
   (let [city    (get-in ctx [:memory :city])
         weather (api/fetch-current-weather city)
-        [_ user-id :as k] (tab ctx)]
+        [_ user-id :as k] (tab-key ctx)]
     (when user-id (swap! !watched assoc k city))
     weather))
 

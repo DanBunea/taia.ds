@@ -21,8 +21,12 @@
 (def quick-picks ["Barcelona" "Oslo" "Tokyo" "Lima"])
 
 (defn- post
-  ;; `$user` is the page-level signal the home page seeds; every request
-  ;; carries it as ?user=, so the search reaches the same tab's refresher.
+  "The Datastar expression that posts `event` to this component, as a one-shot
+   event. It always sends `?user=` from `$user`, the page-level signal the home
+   page seeds, so a search reaches the same tab's refresher; `query` adds more.
+
+     (post \"lw1\" \"search\" \"city=Oslo\")
+     ;; => \"@post('/ds/nds/live.live-weather/lw1/search?user='+$user+'&city=Oslo')\""
   ([cid event] (post cid event nil))
   ([cid event query]
    (str "@post('/ds/nds/live.live-weather/" cid "/" event "?user='+$user" (when query (str "+'&" query "'")) ")")))

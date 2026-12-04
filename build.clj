@@ -5,11 +5,13 @@
    clojure -T:build install          ; + install into ~/.m2
    clojure -T:build deploy           ; + deploy to Clojars (CLOJARS_USERNAME / CLOJARS_PASSWORD)
 
-   The version is `version`, below: bump it for a release. `deploy` refuses
-   one the README does not pin, the template's :taia-version is not, the
-   CHANGELOG has no heading for, or that is not tagged v<version> on HEAD of
-   a clean tree (cljdoc reads the docs from that tag). Pass :version
-   \"x.y.z\" to build another one locally."
+   The version is `version`, below: bump it for a release. Pass :version
+   \"x.y.z\" to build another one locally. `deploy` refuses a version unless:
+   - the README pins it;
+   - the template's :taia-version is it;
+   - the CHANGELOG has a \"## <version>\" heading;
+   - the working tree is clean and HEAD is tagged v<version> (cljdoc reads
+     the docs from that tag)."
   (:require
    [clojure.edn :as edn]
    [clojure.string :as str]
@@ -31,6 +33,12 @@
 (defn- git [& args]
   (try (b/git-process {:git-args (vec args)}) (catch Exception _ nil)))
 
+(defn- changelog-has-heading?
+  "Whether CHANGELOG.md has a `## <v>` heading."
+  [v]
+  (let [heading (re-pattern (str "(?m)^## " (java.util.regex.Pattern/quote v) "(\\s|$)"))]
+    (boolean (re-find heading (slurp "CHANGELOG.md")))))
+
 (defn- release-problems
   "Why `v` cannot be deployed from here: [] when it can."
   [v]
@@ -42,7 +50,7 @@
       (not= v (:taia-version (edn/read-string (slurp "template/resources/taia/app/template.edn"))))
       (conj (str "template.edn's :taia-version is not " v))
 
-      (not (re-find (re-pattern (str "(?m)^## " (java.util.regex.Pattern/quote v) "(\\s|$)")) (slurp "CHANGELOG.md")))
+      (not (changelog-has-heading? v))
       (conj (str "CHANGELOG.md has no \"## " v "\" heading"))
 
       (seq (git "status" "--porcelain"))

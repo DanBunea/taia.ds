@@ -6,10 +6,14 @@
                  (state machine,            (render)
                   one step at a time)       process-event.view
                  process-event.controller
-                   │ :to-invoke   ▲ :from-invoke
-                   ▼              │
+                   │ :to-invoke       ▲ :from-invoke
+                   ▼ :from-machine    │ :to-machine
                  :invoke  (an invoke's :src, off the controller)
                  process-event.invoke
+
+   The :invoke proc is taia.state-machines' (`taia.state-machines.flow/
+   invoke-step`), so its two ports have that library's names: to it, the
+   proc on the other side is the machine.
 
    The messages are described in `process-event.common`. Everything here is
    plain data in and out: the caller resolves the component (its machine and
@@ -41,8 +45,8 @@
   (:import
    (java.util.concurrent ExecutorService Executors)))
 
-;; Proc loops run on virtual threads: a connected flow parks two loops for the
-;; whole life of its stream, and a one-shot event builds a flow of its own.
+;; Proc loops run on virtual threads: a connected flow parks its three loops for
+;; the whole life of its stream, and a one-shot event builds a flow of its own.
 (defonce ^:private ^ExecutorService executor (Executors/newVirtualThreadPerTaskExecutor))
 
 ;;; Lifecycle
@@ -69,6 +73,7 @@
                                              :args {:component-fn-var component-fn-var
                                                     :out-chan         out-chan}}}
                    :conns      [[[:controller :to-view] [:view :from-controller]]
+                                ;; :invoke's ports are taia.state-machines' names (see the ns doc)
                                 [[:controller :to-invoke] [:invoke :from-machine]]
                                 [[:invoke :to-machine] [:controller :from-invoke]]]
                    :mixed-exec executor

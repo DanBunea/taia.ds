@@ -8,7 +8,7 @@
 
    From a REPL (yours, or the one `bb dev` opens on 7789):
 
-     (start!)    ; examples app on 7788, returns the examples URL; idempotent
+     (start!)    ; examples app on $PORT, else 7788; returns the examples URL; idempotent
      (stop!)     ; stops it — open SSE streams close, so their flows stop too
      (restart!)  ; after changing routes or middleware (the router is built at start)
 
@@ -67,7 +67,7 @@
                              "  What holds it: lsof -nP -iTCP:" port " -sTCP:LISTEN\n"
                              "  Another port:  bb dev <port>, or PORT=<port> bb dev"
                              " (the nREPL takes the next one up, or $NREPL_PORT)")
-                        {:port port}
+                        {::port-in-use port}
                         e)
                e)))))
 
@@ -126,7 +126,7 @@
       (start! port)
       (start-nrepl! nrepl-port)
       (catch clojure.lang.ExceptionInfo e
-        (when-not (:port (ex-data e)) (throw e))
+        (when-not (::port-in-use (ex-data e)) (throw e))
         (binding [*out* *err*] (println (ex-message e)))
         (System/exit 1)))
     @(promise)))

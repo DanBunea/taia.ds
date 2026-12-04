@@ -59,36 +59,42 @@
 
 ;;; The proc
 
+;; A step message carries two events and two ctxs. The machine's own keys,
+;; :event and :ctx, change with every step: [:SAVE {}], then [:on-done …]. The
+;; view renders from what the client sent, so `start-event` also keeps the event
+;; as it came in, ::client-event ["save" {}], and the ctx it started from,
+;; ::started-from; both ride along unchanged.
+
 (defn- ->view
   "A step out of the machine (`taia.state-machines.flow`'s :out message) as
-   the view's message, {:event :initial-ctx :ctx}: the event as it came in, the
-   ctx it started from, and the new one with :from-state and its removal nils.
+   the view's message, {:event :initial-ctx :ctx}: the client's event, the ctx
+   it started from, and the new ctx with :from-state and its removal nils.
    One that carries an :error becomes an error message."
-  [{:keys [ctx error mulog-ctx] ::keys [event initial-ctx] :as out}]
+  [{:keys [ctx error mulog-ctx] ::keys [client-event started-from] :as step-msg}]
   (if error
-    (common/error error out)
-    (common/with-reply {:event       event
-                        :initial-ctx initial-ctx
-                        :ctx         (->> (event/with-from-state ctx initial-ctx)
-                                          (ctx/with-removal-nils initial-ctx))
+    (common/error error step-msg)
+    (common/with-reply {:event       client-event
+                        :initial-ctx started-from
+                        :ctx         (->> (event/with-from-state ctx started-from)
+                                          (ctx/with-removal-nils started-from))
                         :mulog-ctx   mulog-ctx}
-      out)))
+      step-msg)))
 
 (defn- run-step
   "One step of `msg` through the machine: what goes to the view and to the
    invoke."
-  [{:keys [machine-var async?]} {[event-kw] :event :keys [ctx] :as msg}]
-  (let [[_ out] (log/trace-when (log/trace-enabled? :verbose (log/log-level))
-                                (keyword (str "step-from" (:state ctx) "-" event-kw))
-                                []
-                                (sm.flow/machine-transform
-                                 {:machine @machine-var       ; the var: REPL redefs are picked up
-                                  :opts    (assoc (or (trace-opts) {}) :state-key :state :async? (boolean async?))}
-                                 :events
-                                 msg))]
+  [{:keys [machine-var async?]} {[event-name] :event :keys [ctx] :as msg}]
+  (let [[_ outputs] (log/trace-when (log/trace-enabled? :verbose (log/log-level))
+                                    (keyword (str "step-from" (:state ctx) "-" event-name))
+                                    []
+                                    (sm.flow/machine-transform
+                                     {:machine @machine-var       ; the var: REPL redefs are picked up
+                                      :opts    (assoc (or (trace-opts) {}) :state-key :state :async? (boolean async?))}
+                                     nil                          ; the in-port: machine-transform does not look at it
+                                     msg))]
     (cond-> {}
-      (:out out)       (assoc :to-view (mapv ->view (:out out)))
-      (:to-invoke out) (assoc :to-invoke (:to-invoke out)))))
+      (:out outputs)       (assoc :to-view (mapv ->view (:out outputs)))
+      (:to-invoke outputs) (assoc :to-invoke (:to-invoke outputs)))))
 
 (defn- start-event
   "An event from the in-chan: the ctx it starts from — the client's signals (a
@@ -100,9 +106,10 @@
   (let [initial (ctx/initial-ctx request-ctx signals component-id component-name (:initial @machine-var))]
     (if (event/internal-event? event-name)
       {:to-view [(common/with-reply {:event ev :initial-ctx initial :ctx initial :mulog-ctx mulog-ctx} msg)]}
-      (run-step state (merge msg
-                             (event/machine-input initial ev)
-                             {::event ev ::initial-ctx initial})))))
+      (let [{machine-ctx :ctx machine-event :event} (event/machine-input initial ev)]
+        (run-step state (assoc msg
+                               :ctx machine-ctx :event machine-event
+                               ::client-event ev ::started-from initial))))))
 
 (defn- handle
   "What the controller sends for one message: from the in-chan, a new event;
@@ -214,7 +221,7 @@
  (def ^:private reply (promise))
 
  "entering a state with an :invoke: nothing for the view yet; the invoke goes
-  out with the ctx, the event as it came and the reply"
+  out with the ctx, the client's event and the reply"
  (def ^:private saving
    (handle {:machine-var    (atom {:id :c :initial :displayed
                                    :states {:displayed {:on {:SAVE {:target :saving}}}
@@ -227,12 +234,12 @@
            :in-chan
            {:event ["save" {}] :signals {:state "displayed"} :reply reply}))
  (keys saving) := [:to-invoke]
- (-> saving :to-invoke first (select-keys [:invoke :reply ::event]) (update :invoke (comp fn? :src)))
- := {:invoke true :reply reply ::event ["save" {}]}
+ (-> saving :to-invoke first (select-keys [:invoke :reply ::client-event]) (update :invoke (comp fn? :src)))
+ := {:invoke true :reply reply ::client-event ["save" {}]}
  (-> saving :to-invoke first :ctx :state) := :saving
 
  "the invoke's event back (:from-invoke): the next step from the ctx it carries,
-  the last — the view gets it, from the event as it came in"
+  the last — the view gets it, with the client's event"
  (def ^:private back (-> saving :to-invoke first (dissoc :invoke) (assoc :event [:on-done {:id 7}])))
  (-> (handle {:machine-var    (atom {:id :c :initial :displayed
                                      :states {:displayed {:on {:SAVE {:target :saving}}}

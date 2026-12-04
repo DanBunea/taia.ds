@@ -1,7 +1,7 @@
 (ns taia.ds.datastar.use-cases.process-event.common
   "What travels through a component's flow — the contract the procs
-   (`process-event.controller`, `process-event.view`) and the flow's callers
-   share.
+   (`process-event.controller`, `process-event.invoke`, `process-event.view`)
+   and the flow's callers share.
 
    IN (on the flow's in-chan, whoever sends it):
 
@@ -15,10 +15,10 @@
    Plain data: no Ring request. `adapters.handlers.request/->event-msg` builds
    one from a request; `server-event` builds one for a server event.
 
-   BETWEEN the controller and the :invoke proc: the incoming message, with the
-   ctx being stepped and taia.state-machines' keys (`:to-invoke` / `:to-machine`
-   in `taia.state-machines.flow`): any key rides along, `:mulog-ctx` and
-   `:reply` included.
+   BETWEEN the controller and the :invoke proc (over the controller's
+   `:to-invoke` / `:from-invoke` ports): the incoming message with the ctx
+   being stepped, plus `:invoke` on the way out and the raised event on the
+   way back. Any other key rides along, `:mulog-ctx` and `:reply` included.
 
    To the view and OUT (on the flow's out-chan): {:event :initial-ctx :ctx …}
    with the same `:mulog-ctx` and `:reply`, plus `:html` once the view has
