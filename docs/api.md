@@ -2,6 +2,7 @@
 
 > GENERATED — do not edit. Regenerate with `bb api-index`.
 > One section per brick interface namespace (and its `interface.*` sub-namespaces) and its public fns/defs. Everything outside these namespaces is internal and may change without notice.
+> The state machines (`transition`, `test-machine`) are a library of their own, [taia.state-machines](https://cljdoc.org/d/io.github.danbunea/taia.state-machines).
 
 ## `datastar` — `taia.ds.datastar.interface`
 
@@ -47,16 +48,3 @@
 - `local-context []` — Function wrapper for mulog/local-context.
 - `flatten-ctx [ctx]` — Returns a mulog context that re-parents a span directly under the turn's
 - `safe-for-log [v]` — Returns a single log-safe **string** representation of v, suitable as
-
-## `state-machines` — `taia.ds.state-machines.interface`
-
-[components/state-machines/src/taia/ds/state_machines/interface.cljc](../components/state-machines/src/taia/ds/state_machines/interface.cljc)
-
-- `transition [machine :- domain/MachineDefinition from-state :- domain/Context [event-name event-params] :- domain/Event] [machine :- domain/MachineDefinition from-state :- domain/Context [event-name event-params] :- domain/Event opts :- domain/TransitionOpts] :- domain/Context` — Runs a state machine transition. Returns the updated context map containing
-- `make-machine-testable (def)` — Replaces named fn values in a machine with their vars so with-redefs can intercept them in tests.
-
-## `state-machines` — `taia.ds.state-machines.interface.test-helpers`
-
-[components/state-machines/src/taia/ds/state_machines/interface/test_helpers.cljc](../components/state-machines/src/taia/ds/state_machines/interface/test_helpers.cljc)
-
-- `test-machine (def)` — Declarative machine test: per state and event, the target and the trace of actions/invokes.

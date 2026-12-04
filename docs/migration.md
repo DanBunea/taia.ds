@@ -10,8 +10,8 @@ moved under `taia.ds.*`.
 | `ds.adapters.handlers.context/ctx->data-signals` | `taia.ds.datastar.interface/ctx->data-signals` |
 | `ds.adapters.handlers.response/->html` | `taia.ds.datastar.interface/html-response` |
 | `ds.adapters.*`, `ds.domain.*` (internal) | `taia.ds.datastar.adapters.*`, `taia.ds.datastar.domain.*` |
-| `state-machines.interface` | `taia.ds.state-machines.interface` |
-| `state-machines.test-helpers` | `taia.ds.state-machines.test-helpers` |
+| `state-machines.interface` | `taia.state-machines.core` (the [taia.state-machines](https://github.com/DanBunea/taia.state-machines) library) |
+| `state-machines.test-helpers` | `taia.state-machines.test-helpers` |
 | `logging.interface` | `taia.ds.logging.interface` |
 | `extensions.interface` | `taia.ds.extensions.interface` |
 | search path `"ds.adapters.components"` | gone: the library has no components of its own, so the default is `[]` and the application lists only its own prefixes |
@@ -24,7 +24,8 @@ Mechanical rewrite:
 
 ```shell
 perl -pi -e 's/(?<![\w.\-])ds\.(interface|adapters|domain)\b/taia.ds.datastar.$1/g;
-             s/(?<![\w.\-])state-machines\.(interface|test-helpers)\b/taia.ds.state-machines.$1/g;
+             s/(?<![\w.\-])state-machines\.interface\b/taia.state-machines.core/g;
+             s/(?<![\w.\-])state-machines\.test-helpers\b/taia.state-machines.test-helpers/g;
              s/(?<![\w.\-])logging\.interface\b/taia.ds.logging.interface/g;
              s/(?<![\w.\-])extensions\.interface\b/taia.ds.extensions.interface/g' $(git ls-files '*.clj' '*.cljc')
 ```

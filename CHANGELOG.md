@@ -18,6 +18,10 @@ step: a state with an `:invoke` shows while its `:src` runs. The machine is now 
   are handled meanwhile. Its `:on-done` comes back with the ctx it started from, so the state it
   lands in should not re-render from that ctx what those events rendered since.
 - `io.github.danbunea/taia.state-machines` comes in as a dependency (with the jar's pom).
+- **The `taia.ds.state-machines.*` namespaces are gone**: the state machines are that library now.
+  Rename the requires: `taia.ds.state-machines.interface` → `taia.state-machines.core`, and
+  `taia.ds.state-machines.test-helpers` / `.interface.test-helpers` →
+  `taia.state-machines.test-helpers` (`test-machine` is the same).
 
 ### Changes
 
@@ -43,6 +47,8 @@ step: a state with an `:invoke` shows while its `:src` runs. The machine is now 
 - Build: the version is `version` in `build.clj` (it was `0.1.<git commit count>`, so a plain
   `bb jar` built 0.1.42 after 0.5.0). `bb deploy` refuses a version the README, `template.edn`,
   the CHANGELOG and the `v<version>` tag on HEAD do not all agree on.
+- The `state-machines` brick is removed; taia.ds uses taia.state-machines for `transition`,
+  the flow steps and `test-machine`.
 - Internal: `domain.event/transition` is replaced by `machine-input` / `with-from-state` (the
   controller steps itself); `fn-name` moved to `process-event.common`.
 

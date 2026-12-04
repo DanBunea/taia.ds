@@ -225,7 +225,7 @@ bb deploy        # to Clojars; refuses unless the README pin, template.edn, the 
 ```
 
 `clojure -M:poly <cmd>` runs any other poly command. The library artifact is `projects/taia-ds`
-(the four bricks, nothing else); `projects/examples` adds the `examples` base and is never
+(the three bricks, nothing else); `projects/examples` adds the `examples` base and is never
 published. `build.clj` inlines the bricks into one jar whose pom lists Maven libraries only.
 
 ## License

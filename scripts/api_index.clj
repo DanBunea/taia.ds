@@ -81,7 +81,9 @@
       md (str "# API index\n\n"
               "> GENERATED — do not edit. Regenerate with `bb api-index`.\n"
               "> One section per brick interface namespace (and its `interface.*` sub-namespaces) and its public fns/defs. "
-              "Everything outside these namespaces is internal and may change without notice.\n\n"
+              "Everything outside these namespaces is internal and may change without notice.\n"
+              "> The state machines (`transition`, `test-machine`) are a library of their own, "
+              "[taia.state-machines](https://cljdoc.org/d/io.github.danbunea/taia.state-machines).\n\n"
               (str/join "\n" (map render-file files)))]
   (spit out-file md)
   (println "Wrote" out-file "(" (count files) "interface files )"))

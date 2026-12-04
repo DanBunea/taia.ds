@@ -5,7 +5,5 @@
  :vcs {:name "git" :auto-add false}
  :tag-patterns {:stable "stable-*" :release "v[0-9]*"}
  :projects {"development" {:alias "dev"}
-            ;; state-machines: no brick requires it since the flow steps with taia.state-machines,
-            ;; but apps use its test-helpers (test-machine) — it stays in the jar
-            "taia-ds"     {:alias "lib" :necessary ["datastar" "state-machines"]}
+            "taia-ds"     {:alias "lib" :necessary ["datastar"]}
             "examples"    {:alias "ex"}}}

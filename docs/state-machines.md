@@ -1,6 +1,7 @@
 # State machines
 
-`taia.ds.state-machines` is a small hierarchical state machine: a data literal interpreted by one
+The state machines are [taia.state-machines](https://github.com/DanBunea/taia.state-machines), a
+library taia.ds depends on: a hierarchical state machine as a data literal, interpreted by one
 function, `transition`. The Datastar pipeline calls it as
 
 ```clojure
@@ -71,9 +72,8 @@ flow renders every step: `saving` is pushed while the `:src` runs, then `done`.
 
 ## Testing a machine
 
-`taia.ds.state-machines.interface` exposes `transition` and `make-machine-testable`; the
-`test-helpers` namespace (`interface.test-helpers` from a Polylith base) adds a declarative runner,
-`test-machine`, which asserts the target and the ordered trace of action/invoke names per
+`taia.state-machines.core` exposes `transition` and `make-machine-testable`;
+`taia.state-machines.test-helpers` adds a declarative runner, `test-machine`, which asserts the target and the ordered trace of action/invoke names per
 `[from-state event]` without running actions or invokes. The counter and live counter controllers
 use it; [Testing components](testing.md#testing-the-machine-alone) has an example. The pipeline
 tests in the examples suite cover the machine and the render together.

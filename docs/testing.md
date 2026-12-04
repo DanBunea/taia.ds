@@ -85,15 +85,14 @@ or to run events through one long-lived flow as a connection does, start the flo
 
 ## Testing the machine alone
 
-`taia.ds.state-machines.interface/transition` is pure: `(transition machine {:state :a :memory {}} [:GO {}] {:state-key :state})`.
+`taia.state-machines.core/transition` is pure: `(transition machine {:state :a :memory {}} [:GO {}] {:state-key :state})`.
 
 `test-machine` asserts, per state and event, where the machine lands and the ordered trace of the
 actions and invokes it went through. It runs neither: an action is recorded by its fn's name, an
 invoke by its id, answered from `:invoke-returns`. The actions have tests of their own.
 
 ```clojure
-(require '[taia.ds.state-machines.test-helpers :refer [test-machine]])
-;; in a base of a Polylith workspace that has the brick: taia.ds.state-machines.interface.test-helpers
+(require '[taia.state-machines.test-helpers :refer [test-machine]])
 
 (tests
  (test-machine
