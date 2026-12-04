@@ -29,14 +29,16 @@ clojure -Tnew create :template io.github.danbunea/taia.ds%template%taia/app :nam
 cd shop && bb dev
 ```
 
-`bb dev` prints the app's URL (http://localhost:7788) and opens an nREPL on 7789.
+`bb dev` prints the app's URL (http://localhost:7788) and opens an nREPL on 7789. When 7788 is
+taken, it says so; `bb dev 7790` (or `PORT=7790 bb dev`) starts on 7790 instead, with the nREPL
+on 7791 (`NREPL_PORT` sets it on its own).
 
 The template lives in the [`template/`](../template) folder of the taia.ds repository. The
 `%template%` in the name tells deps-new to look there. Some variants:
 
 ```shell
 # pin a release (the tag pins the template and the taia.ds version it depends on)
-clojure -Tnew create :template io.github.danbunea/taia.ds%template%taia/app#v0.5.0 :name acme/shop
+clojure -Tnew create :template io.github.danbunea/taia.ds%template%taia/app#v0.6.0 :name acme/shop
 
 # without installing the tool
 clojure -Sdeps '{:deps {io.github.seancorfield/deps-new {:git/tag "v0.17.0" :git/sha "657fca6"}}}' \
@@ -52,8 +54,8 @@ The template is not on Clojars. deps-new reads templates from git or a local fol
 | `:name` | (required) | `acme/shop` → namespaces under `acme.shop`, project `shop` |
 | `:target-dir` | the name's last segment | where the project is written |
 | `:taia-version` | the release the template was tagged with | e.g. `:taia-version '"0.3.1"'` |
-| `:port` | `7788` | the HTTP port of `bb dev` and the jar's default |
-| `:nrepl-port` | `7789` | the nREPL `bb dev` opens |
+| `:port` | `7788` | the HTTP port of `bb dev` and the jar's default (`bb dev <port>` / `PORT` override it) |
+| `:nrepl-port` | `7789` | the nREPL `bb dev` opens (`NREPL_PORT` overrides it) |
 | `:e2e-port` | `7799` | where `bb e2e-test` starts its own copy of the app |
 
 For example: `clojure -Tnew create :template … :name acme/shop :port 3000 :nrepl-port 3001`.

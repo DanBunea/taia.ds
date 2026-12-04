@@ -1,6 +1,5 @@
 ;; The runnable examples application (not published): every brick + the examples base.
 {:deps {poly/datastar       {:local/root "../../components/datastar"}
-        poly/state-machines {:local/root "../../components/state-machines"}
         poly/logging        {:local/root "../../components/logging"}
         poly/extensions     {:local/root "../../components/extensions"}
         poly/examples       {:local/root "../../bases/examples"}
@@ -13,6 +12,8 @@
         ring/ring-core             {:mvn/version "1.15.0"}
         ring/ring-jetty-adapter    {:mvn/version "1.15.0"}
         metosin/reitit             {:mvn/version "0.7.2"}
+        ;; the state machines: the flow's steps and :invoke proc (taia.state-machines.flow), test-machine
+        io.github.danbunea/taia.state-machines {:mvn/version "0.2.7"}
         org.clojure/core.async     {:mvn/version "1.9.808-alpha1"}
         metosin/malli              {:mvn/version "0.12.0"}
         com.brunobonacci/mulog     {:mvn/version "0.9.0"}

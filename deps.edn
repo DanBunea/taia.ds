@@ -5,7 +5,6 @@
                       "bases/examples/src"
                       "components/datastar/src"
                       "components/datastar/resources"
-                      "components/state-machines/src"
                       "components/logging/src"
                       "components/extensions/src"]
         :extra-deps {org.clojure/clojure        {:mvn/version "1.12.6"}
@@ -14,6 +13,8 @@
                      dev.onionpancakes/chassis  {:mvn/version "1.0.365"}
                      com.cnuernber/charred      {:mvn/version "1.034"}
                      ring/ring-core             {:mvn/version "1.15.0"}
+                     ;; the state machines: the flow's steps and :invoke proc (taia.state-machines.flow), test-machine
+                     io.github.danbunea/taia.state-machines {:mvn/version "0.2.7"}
                      org.clojure/core.async     {:mvn/version "1.9.808-alpha1"}
                      metosin/malli              {:mvn/version "0.12.0"}
                      com.brunobonacci/mulog     {:mvn/version "0.9.0"}

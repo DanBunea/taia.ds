@@ -32,12 +32,27 @@ The handler is async only — `[req respond raise]`.
 
 ## The component flow
 
-Every event — one-shot or connected — runs through a `clojure.core.async.flow` of two procs:
+Every event — one-shot or connected — runs through a `clojure.core.async.flow` of three procs:
 
 ```
 in-chan ──▶ :controller ──:to-view──▶ :view ──▶ out-chan
-            (state machine)            (render)
+            (state machine,            (render)
+             one step at a time)
+              │ :to-invoke   ▲ :from-invoke
+              ▼              │
+            :invoke  (a state's :src, off the controller)
 ```
+
+The controller takes one step at a time. A step that enters a state with an `:invoke` hands it to
+the `:invoke` proc, whose outcome (`:on-done` / `:on-error`) comes back as the next step. A
+one-shot event is rendered once, at its last step. A connection's flow renders **every step**:
+a state with an `:invoke` is pushed down the stream while its `:src` runs (a spinner, say), then
+where it lands. The connect's INIT answers with its first render; the ones after it go down the
+stream like a `send-event!`'s.
+
+![A connected weather card: INIT takes it to :loading, a state with an :invoke; the spinner answers the INIT down the stream, the :src runs in the invoke proc, [:on-done …] comes back to the controller and the forecast is pushed down the stream](img/connected-invoke-flow.gif)
+
+(The card is simplified for the diagram; [example 8, Live weather](examples/08-live-weather.md) runs it for real.)
 
 The machine and the render fn are resolved once, when the flow is built. A one-shot event
 (`/ds/nds/…`) gets a flow of its own, which is stopped as soon as it answers. A connection's flow

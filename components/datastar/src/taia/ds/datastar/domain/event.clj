@@ -1,11 +1,10 @@
 (ns taia.ds.datastar.domain.event
   "An event against a component's state machine: its keyword, whether it is
-   one of Datastar's own, and the transition it causes. Pure: the machine's
-   actions are the component's, and tracing hooks are passed in by the caller."
+   one of Datastar's own, what the machine steps from, and the :from-state
+   stamped on what it returns. Pure: running the machine is the controller's."
   (:require
    [clojure.string :as str]
    [taia.ds.datastar.domain.ctx :as ctx]
-   [taia.ds.state-machines.interface :as sm]
    [hyperfiddle.rcf :refer [tests]]
    [spy.core :as spy]))
 
@@ -35,59 +34,33 @@
  "internal-event?: a component's own event is not"
  (internal-event? "increment") := false)
 
-(defn transition
-  "Runs [event-name params] through `machine` from `ctx` and returns the new
-   ctx with `:from-state` (the state it left, as keywords). An internal
-   Datastar event returns `ctx` unchanged. `opts` are passed to the state
-   machine (e.g. `:trace-fn` / `:action-trace-fn`), plus `:state-key :state`."
-  ([machine ctx event] (transition machine ctx event {}))
-  ([machine ctx [event-name params] opts]
-   (if (internal-event? event-name)
-     ctx
-     (let [from (update ctx :state ctx/coerce-state)]
-       (-> (sm/transition machine from [(event-keyword event-name) params] (assoc opts :state-key :state))
-           (assoc :from-state (:state from)))))))
+(defn machine-input
+  "What the state machine steps from for `event` [event-name params] from
+   `ctx`: the ctx with its state as keywords (signals send it as a string), and
+   the event with its upper-cased keyword."
+  [ctx [event-name params]]
+  {:ctx   (update ctx :state ctx/coerce-state)
+   :event [(event-keyword event-name) params]})
 
-;;; Tests — transition: coercing the state is ctx/coerce-state's work and the
-;;; transition itself the state machine's (both tested in their own nss), so
-;;; here they are spies.
+(defn with-from-state
+  "`ctx` stamped with :from-state: the state `initial-ctx` (the ctx the event
+   started from) was in, as keywords."
+  [ctx initial-ctx]
+  (assoc ctx :from-state (ctx/coerce-state (:state initial-ctx))))
+
+;;; Tests — machine-input / with-from-state: coercing the state is
+;;; ctx/coerce-state's work (tested in its ns), so here it is a spy.
 
 (tests
- "transition: the state (a string, as signals send it) is coerced; the
-  machine gets the upper-cased event and the opts plus :state-key :state; the
-  state it left is stamped as :from-state"
- (with-redefs [ctx/coerce-state (spy/spy (constantly :idle))
-               sm/transition    (spy/spy (constantly {:state :done :memory {:got {:x 1}}}))]
-   (transition {:id :t :initial :idle :states {:idle {} :done {}}}
-               {:state "idle" :memory {}}
-               ["go" {:x 1}]
-               {:trace-fn :a-trace-fn})
-   := {:state :done :memory {:got {:x 1}} :from-state :idle}
-   (spy/called-once-with? ctx/coerce-state "idle") := true
-   (spy/called-once-with? sm/transition
-                          {:id :t :initial :idle :states {:idle {} :done {}}}
-                          {:state :idle :memory {}}
-                          [:GO {:x 1}]
-                          {:trace-fn :a-trace-fn :state-key :state})
-   := true)
+ "machine-input: the ctx's state coerced, everything else kept; the event
+  upper-cased, its params kept"
+ (with-redefs [ctx/coerce-state (spy/spy (constantly :idle))]
+   (machine-input {:state "idle" :memory {:n 1}} ["go" {:x 1}])
+   := {:ctx {:state :idle :memory {:n 1}} :event [:GO {:x 1}]}
+   (spy/called-once-with? ctx/coerce-state "idle") := true)
 
- "transition: without opts the machine gets just :state-key :state"
- (with-redefs [ctx/coerce-state (spy/spy (constantly :idle))
-               sm/transition    (spy/spy (constantly {:state :idle :memory {:n 2}}))]
-   (transition {:id :t :initial :idle :states {:idle {} :done {}}} {:state :idle :memory {:n 1}} ["stay" {}])
-   := {:state :idle :memory {:n 2} :from-state :idle}
-   (spy/called-once-with? sm/transition
-                          {:id :t :initial :idle :states {:idle {} :done {}}}
-                          {:state :idle :memory {:n 1}}
-                          [:STAY {}]
-                          {:state-key :state})
-   := true)
-
- "transition: an internal Datastar event leaves the ctx untouched; the
-  machine is not run"
- (with-redefs [ctx/coerce-state (spy/spy)
-               sm/transition    (spy/spy)]
-   (transition {:id :t :initial :idle :states {:idle {} :done {}}} {:state "idle" :memory {}} ["RENDERER.LOADED" {}])
-   := {:state "idle" :memory {}}
-   (spy/not-called? sm/transition) := true
-   (spy/not-called? ctx/coerce-state) := true))
+ "with-from-state: the initial ctx's state, coerced, as :from-state"
+ (with-redefs [ctx/coerce-state (spy/spy (constantly :idle))]
+   (with-from-state {:state :done :memory {}} {:state "idle"})
+   := {:state :done :memory {} :from-state :idle}
+   (spy/called-once-with? ctx/coerce-state "idle") := true))

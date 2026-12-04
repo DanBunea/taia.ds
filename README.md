@@ -3,7 +3,7 @@
 Datastar + XState-style state machines + Clojure: an opinionated, component-based library for server-side UI.
 
 ```clojure
-io.github.danbunea/taia.ds {:mvn/version "0.5.0"}
+io.github.danbunea/taia.ds {:mvn/version "0.6.0"}
 ```
 
 Or start a new application from the [`taia/app` template](docs/new-project.md). It sets up a Polylith
@@ -27,8 +27,9 @@ can push UI with `send-ui!`, or send the component events with `send-event!`.
 
 Extracted from a production Clojure application, where it drives the whole product UI.
 
-A component is a `core.async.flow` of two procs between an `in-chan` and an `out-chan`: the
-**controller** runs the component's state machine, the **view** is its render fn. A click puts the
+A component is a `core.async.flow` between an `in-chan` and an `out-chan`: the **controller** runs
+the component's state machine one step at a time, an **invoke** proc runs a state's `:invoke`, the
+**view** is its render fn. A click puts the
 event, and the component's signals, on the in-chan; the render leaves on the out-chan and Datastar
 morphs it into the page:
 
@@ -43,7 +44,14 @@ new value goes down the page's open SSE stream, with no click and no request:
 
 ![The live counter: a click is a one-shot event in a flow of its own; a REPL send-event! goes through the connection's flow; both run INCREMENT, the click from the tab's signals, the REPL with the memory as params; the count goes 1, 2, 3 and the last render arrives over the open SSE stream](docs/img/repl-event-flow.gif)
 
-(Both are generated: [`scripts/component_flow_svg.clj`](scripts/component_flow_svg.clj) writes the
+A connected component's flow renders every step, so a state with an `:invoke` shows while its
+`:src` runs: the INIT below lands in `:loading`, answered with a spinner; the `:src` runs in the
+invoke proc, and the state its `:on-done` lands in is pushed down the stream. [Example
+8](docs/examples/08-live-weather.md) runs it against Open-Meteo, with a server refresh:
+
+![A connected weather card: INIT takes it to :loading, a state with an :invoke; the spinner answers the INIT down the stream, the :src runs in the invoke proc, [:on-done …] comes back to the controller and the forecast is pushed down the stream](docs/img/connected-invoke-flow.gif)
+
+(All three are generated: [`scripts/component_flow_svg.clj`](scripts/component_flow_svg.clj) writes the
 animated SVGs in [`docs/img/`](docs/img/), and `bb component-flow-gif` renders the GIFs. The click in
 more detail, signal store and morph included, is in [example 1](docs/examples/01-counter.md).)
 
@@ -96,8 +104,9 @@ Plain functions and data: no handlers, no channels, no SSE, no registration. tai
 - **Discovery.** It finds `counter` and `counter-controller` from the namespace name.
 - **Signals.** `:memory` and `:state` round-trip through `data-signals` and come back as the ctx of
   the next event. A key your action removes is deleted in the browser too.
-- **The flow.** Your controller and view run as the two procs of a `core.async.flow`, built per
-  event. For a connected component it lives as long as its SSE stream. Nothing is kept between
+- **The flow.** Your controller and view run as procs of a `core.async.flow`, built per event.
+  For a connected component it lives as long as its SSE stream, and renders every step: a state
+  with an `:invoke` is pushed while it runs, then where it lands. Nothing is kept between
   events: each starts from the tab's signals, or from a server event's params.
 - **Connected components.** Streams per user, heartbeats, reconnects, and `send-event!` /
   `send-ui!` for pushes from the server.
@@ -129,8 +138,9 @@ No client-side state besides the signals, one round trip per event.
 The state machine is an [XState](https://stately.ai/docs/xstate)-style statechart written as a
 Clojure map: nested `:states`, `:initial`, `:on` transitions with `:cond` guards and `:actions`,
 and `:invoke` with `:on-done` / `:on-error`. The differences: an action is a pure
-`(fn [ctx event] -> ctx)` (XState's `assign`, nothing else), an invoke runs synchronously inside
-the same request, and there are no parallel states, history states or delayed events. Each HTTP
+`(fn [ctx event] -> ctx)` (XState's `assign`, nothing else), a one-shot request waits for its
+invoke (it answers with where the machine landed), and there are no parallel states, history
+states or delayed events. Each HTTP
 request is one `transition` call: the browser sends the current state and memory, the server
 sends back the new ones with the HTML.
 
@@ -160,7 +170,7 @@ key to its Clojure counterpart.
 
 - [Getting started](docs/getting-started.md) · [Components](docs/components.md) · [State machines](docs/state-machines.md) · [Connected components and push](docs/connected-components.md)
 - [Testing components](docs/testing.md) · [Gotchas](docs/gotchas.md) (read this one) · [Migration](docs/migration.md) · [API index](docs/api.md)
-- [Examples](docs/examples/README.md): seven components in `bases/examples`, one concept each, each with a walkthrough and an executable spec. `bb dev` serves them and prints the URL (the page is itself a component).
+- [Examples](docs/examples/README.md): eight components in `bases/examples`, one concept each, each with a walkthrough and an executable spec. `bb dev` serves them and prints the URL (the page is itself a component).
 
 The same articles render on cljdoc once the jar is on Clojars (`doc/cljdoc.edn`).
 
@@ -205,17 +215,17 @@ bb test          # Kaocha + RCF inline tests (clojure -M:dev:test)
 bb e2e-test      # Playwright against the examples app (needs Node >= 18); bb e2e-test <spec> [--headed]
 bb check         # poly check
 bb info          # poly info
-bb dev           # examples app on port 7788, prints the examples URL (nREPL on 7789)
+bb dev           # examples app on port 7788, prints the examples URL (nREPL on 7789); bb dev <port> for another
 bb api-index     # regenerate docs/api.md from the interface namespaces
 bb template-test # generate a project from template/ and run its bb test, bb check, bb uberjar + a jar smoke test
 bb format        # cljfmt
-bb jar           # target/taia.ds-<version>.jar  (version = 0.1.<git commit count>, or :version "x.y.z")
+bb jar           # target/taia.ds-<version>.jar  (the version is `version` in build.clj; :version "x.y.z" for a local build)
 bb install       # into ~/.m2
-bb deploy        # to Clojars
+bb deploy        # to Clojars; refuses unless the README pin, template.edn, the CHANGELOG and tag v<version> agree
 ```
 
 `clojure -M:poly <cmd>` runs any other poly command. The library artifact is `projects/taia-ds`
-(the four bricks, nothing else); `projects/examples` adds the `examples` base and is never
+(the three bricks, nothing else); `projects/examples` adds the `examples` base and is never
 published. `build.clj` inlines the bricks into one jar whose pom lists Maven libraries only.
 
 ## License

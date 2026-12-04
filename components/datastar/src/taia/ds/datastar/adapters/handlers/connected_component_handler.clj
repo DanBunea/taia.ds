@@ -859,17 +859,19 @@
 
 (defn- handle-flow-render!
   "What the drain loop does with one render from a connection's flow:
-   - it carries a `:reply` → delivered to the caller waiting on it (the
-     connect's INIT, a POST); that caller answers with it, so it is NOT
-     pushed down the stream;
+   - it carries a `:reply` not yet delivered → delivered to the caller
+     waiting on it (the connect's INIT); that caller answers with it, so it is
+     NOT pushed down the stream. The flow is `:async?`: an event with an
+     invoke renders every step, so only its first answers the caller, and the
+     ones after it go down the stream like a server event's;
    - an error (`common/error-of`) without a reply (a server event failed) → logged; the
      flow stays up;
    - otherwise (a server `send-event!`) → enqueued on the user's ordered write
      channel, under the sender's trace."
   [component-id user-id sse-gen {:keys [reply html mulog-ctx] :as render}]
   (cond
-    reply
-    (deliver reply render)
+    (and reply (deliver reply render))  ; deliver: nil when already delivered
+    nil
 
     (common/error-of render)
     (log/with-context (or mulog-ctx {})
@@ -901,11 +903,18 @@
    (doseq [[_ _ _ write-fn] (spy/calls enqueue-spy)]
      (write-fn)))
  "handle-flow-render!: a render with a :reply is delivered to the caller
-  waiting on it (the connect's INIT, a POST) — never pushed down the stream"
+  waiting on it (the connect's INIT) — not pushed down the stream"
  (def ^:private waiting (promise))
  (with-redefs [enqueue-write! (spy/spy)]
    (handle-flow-render! "cid-1" "u1" ::sse1 {:html [:p "2"] :reply waiting})
    (spy/not-called? enqueue-write!) := true)
+ (deref waiting 100 ::not-delivered) := {:html [:p "2"] :reply waiting}
+
+ "handle-flow-render!: a later render of the same event (an invoke's step,
+  its :reply already delivered) goes down the stream; the reply keeps the first"
+ (with-redefs [enqueue-write! (spy/spy)]
+   (handle-flow-render! "cid-1" "u1" ::sse1 {:html [:p "3"] :reply waiting})
+   (spy/calls enqueue-write!) := [["cid-1" "u1" ::sse1 _]])
  (deref waiting 100 ::not-delivered) := {:html [:p "2"] :reply waiting}
 
  "handle-flow-render!: an error without a reply (a server event failed) is
@@ -1022,7 +1031,8 @@
         cf      (process-event/start-flow!
                  (assoc (discovery/resolve-component component nil)
                         :component-name component
-                        :component-id component-id))]
+                        :component-id component-id
+                        :async? true))]
     (log/trace
      ::connection-opened
      [:component component
@@ -1058,7 +1068,8 @@
                           {:machine-var    ::machine
                            :component-fn-var ::view
                            :component-name :cc
-                           :component-id   "cc1"})
+                           :component-id   "cc1"
+                           :async?         true})
    := true
    (spy/called-once-with? register-connection! :cc "cc1" ::sse-1 {:user/id "u1"} init-flow) := true
    (spy/called-once-with? start-drain! "cc1" "u1" ::sse-1 init-flow) := true

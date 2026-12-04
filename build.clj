@@ -4,8 +4,16 @@
    clojure -T:build jar              ; target/taia.ds-<version>.jar
    clojure -T:build install          ; + install into ~/.m2
    clojure -T:build deploy           ; + deploy to Clojars (CLOJARS_USERNAME / CLOJARS_PASSWORD)
-   Pass :version \"x.y.z\" to override the git-count-based version."
+
+   The version is `version`, below: bump it for a release. Pass :version
+   \"x.y.z\" to build another one locally. `deploy` refuses a version unless:
+   - the README pins it;
+   - the template's :taia-version is it;
+   - the CHANGELOG has a \"## <version>\" heading;
+   - the working tree is clean and HEAD is tagged v<version> (cljdoc reads
+     the docs from that tag)."
   (:require
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [clojure.tools.build.api :as b]
    [deps-deploy.deps-deploy :as dd]))
@@ -15,9 +23,41 @@
 (def project-deps "projects/taia-ds/deps.edn")
 (def class-dir "target/classes")
 
-(defn- version [opts]
-  (or (some-> (:version opts) str)
-      (format "0.1.%s" (or (try (b/git-count-revs nil) (catch Exception _ nil)) "0"))))
+(def version
+  "The version `jar`, `install` and `deploy` build: the last release until
+   the next one bumps it."
+  "0.6.0")
+
+(defn- version-of [opts] (or (some-> (:version opts) str) version))
+
+(defn- git [& args]
+  (try (b/git-process {:git-args (vec args)}) (catch Exception _ nil)))
+
+(defn- changelog-has-heading?
+  "Whether CHANGELOG.md has a `## <v>` heading."
+  [v]
+  (let [heading (re-pattern (str "(?m)^## " (java.util.regex.Pattern/quote v) "(\\s|$)"))]
+    (boolean (re-find heading (slurp "CHANGELOG.md")))))
+
+(defn- release-problems
+  "Why `v` cannot be deployed from here: [] when it can."
+  [v]
+  (let [tagged (git "rev-parse" "-q" "--verify" (str "refs/tags/v" v "^{commit}"))]
+    (cond-> []
+      (not (str/includes? (slurp "README.md") (str "{:mvn/version \"" v "\"}")))
+      (conj (str "README.md does not pin " v))
+
+      (not= v (:taia-version (edn/read-string (slurp "template/resources/taia/app/template.edn"))))
+      (conj (str "template.edn's :taia-version is not " v))
+
+      (not (changelog-has-heading? v))
+      (conj (str "CHANGELOG.md has no \"## " v "\" heading"))
+
+      (seq (git "status" "--porcelain"))
+      (conj "the working tree has uncommitted changes")
+
+      (not (and tagged (= tagged (git "rev-parse" "HEAD"))))
+      (conj (str "HEAD is not tagged v" v " (git tag v" v " && git push origin v" v ")")))))
 
 (defn- jar-file [v] (format "target/%s-%s.jar" (name lib) v))
 
@@ -43,7 +83,7 @@
 (defn clean [_] (b/delete {:path "target"}))
 
 (defn jar [opts]
-  (let [v     (version opts)
+  (let [v     (version-of opts)
         basis (basis)
         paths (brick-paths basis)
         jar   (jar-file v)]
@@ -76,6 +116,9 @@
     (println "Installed" lib version "into ~/.m2")))
 
 (defn deploy [opts]
+  (let [v (version-of opts)]
+    (when-let [problems (seq (release-problems v))]
+      (throw (ex-info (str "Not deploying " v ":\n  - " (str/join "\n  - " problems)) {:version v}))))
   (let [{:keys [jar-file]} (jar opts)]
     (dd/deploy {:installer :remote
                 :artifact (b/resolve-path jar-file)

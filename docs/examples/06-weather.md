@@ -21,11 +21,12 @@ stateDiagram-v2
   failed --> fetching : LOAD
 ```
 
-**The lazy load.** Invokes run synchronously inside the request, so a fetch in INIT would hold the
-first paint. Instead INIT renders a skeleton (`:loading`) whose `data-init` posts `LOAD` at once;
+**The lazy load.** A one-shot request is answered once, at its last step, so a fetch in INIT would
+hold the first paint. Instead INIT renders a skeleton (`:loading`) whose `data-init` posts `LOAD` at once;
 LOAD enters `:fetching`, whose invoke does the slow work, and the response replaces the skeleton
-with `:loaded` or `:failed`. Two requests, instant first paint. Any component that loads something
-expensive on open should look like this.
+with `:loaded` or `:failed`. Two requests, instant first paint. Any one-shot component that loads
+something expensive on open should look like this; a connected one can go straight to the invoke
+([example 8](08-live-weather.md)).
 
 **The in-flight indicator.** The search buttons carry `data-indicator="_weatherBusy"`: Datastar
 sets `$_weatherBusy` true while their request is pending, so `data-show` on the spinner and
