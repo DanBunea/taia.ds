@@ -3,6 +3,8 @@
 
      bb dev                         ; or: clojure -M:dev -m dev
                                     ; the app on {{port}} + nREPL on {{nrepl-port}}
+     bb dev 7790                    ; on another port: the app on 7790, nREPL on 7791
+     PORT=7790 bb dev               ; the same (NREPL_PORT sets the nREPL's on its own)
 
    From a REPL (yours, or the one `bb dev` opens on {{nrepl-port}}):
 
@@ -30,12 +32,44 @@
 
   nil) ; repl entrypoint
 
-(def port {{port}})
-(def nrepl-port {{nrepl-port}})
+(def default-port {{port}})
+(def default-nrepl-port {{nrepl-port}})
+
+(defn ports
+  "The ports `bb dev [port]` starts on: {:port :nrepl-port}. The port is its
+   argument, else $PORT, else {{port}}; the nREPL's is $NREPL_PORT, else {{nrepl-port}}
+   on the default port and the next one up on another. `env` is the
+   environment, as (System/getenv)."
+  [arg env]
+  (let [port (or (some-> arg parse-long) (some-> (get env "PORT") parse-long) default-port)]
+    {:port       port
+     :nrepl-port (or (some-> (get env "NREPL_PORT") parse-long)
+                     (if (= port default-port) default-nrepl-port (inc port)))}))
 
 (defonce !url (atom nil))
-(defonce !port (atom port))
+(defonce !port (atom nil))
 (defonce !nrepl (atom nil))
+
+(defn- port-in-use?
+  "Whether `e`, or one of its causes, is a failure to bind a port."
+  [e]
+  (some #(instance? java.net.BindException %) (take-while some? (iterate ex-cause e))))
+
+(defn- on-port
+  "Runs `f`, which binds `port` for `what`; when that port is taken, throws an
+   ex-info saying so and how to use another one."
+  [port what f]
+  (try
+    (f)
+    (catch Throwable e
+      (throw (if (port-in-use? e)
+               (ex-info (str what " cannot start: port " port " is already in use.\n"
+                             "  What holds it: lsof -nP -iTCP:" port " -sTCP:LISTEN\n"
+                             "  Another port:  bb dev <port>, or PORT=<port> bb dev"
+                             " (the nREPL takes the next one up, or $NREPL_PORT)")
+                        {:port port}
+                        e)
+               e)))))
 
 (defn running?
   "The app's URL while it is up, else nil."
@@ -51,28 +85,30 @@
   nil)
 
 (defn start!
-  "Starts the app on `port` (default {{port}}) with RCF enabled, and returns
-   its URL. Restarts it if it is already up."
-  ([] (start! port))
+  "Starts the app on `port` (default: $PORT, else {{port}}) with RCF enabled,
+   and returns its URL. Restarts it if it is already up."
+  ([] (start! (:port (ports nil (System/getenv)))))
   ([p]
    (hyperfiddle.rcf/enable!)
    (reset! !port p)
-   (reset! !url (web/start! p))))
+   (reset! !url (on-port p "The app" #(web/start! p)))))
 
 (defn restart!
   "stop! then start! on the port it last started on."
   []
   (stop!)
-  (start! @!port))
+  (if-let [p @!port] (start! p) (start!)))
 
 (defn start-nrepl!
-  "Starts the nREPL on `nrepl-port` (and writes .nrepl-port). Idempotent."
-  []
-  (when-not @!nrepl
-    (reset! !nrepl (nrepl/start-server :port nrepl-port))
-    (spit ".nrepl-port" nrepl-port)
-    (println (str "nREPL on " nrepl-port)))
-  nrepl-port)
+  "Starts the nREPL on `p` (default: see `ports`) and writes .nrepl-port.
+   Idempotent."
+  ([] (start-nrepl! (:nrepl-port (ports nil (System/getenv)))))
+  ([p]
+   (when-not @!nrepl
+     (reset! !nrepl (on-port p "The nREPL" #(nrepl/start-server :port p)))
+     (spit ".nrepl-port" p)
+     (println (str "nREPL on " p)))
+   p))
 
 (defn stop-nrepl!
   "Stops the nREPL — and with it a REPL connected through it."
@@ -81,10 +117,19 @@
     (nrepl/stop-server n)
     (reset! !nrepl nil)))
 
-(defn -main [& _]
-  (start!)
-  (start-nrepl!)
-  @(promise))
+(defn -main
+  "`bb dev [port]`: the app and the nREPL (see `ports`). A port already in
+   use ends it with a message saying which, instead of a stack trace."
+  [& [arg]]
+  (let [{:keys [port nrepl-port]} (ports arg (System/getenv))]
+    (try
+      (start! port)
+      (start-nrepl! nrepl-port)
+      (catch clojure.lang.ExceptionInfo e
+        (when-not (:port (ex-data e)) (throw e))
+        (binding [*out* *err*] (println (ex-message e)))
+        (System/exit 1)))
+    @(promise)))
 
 (comment
   ;; With the live counter page open (no `&user=` → you are "demo-user"):

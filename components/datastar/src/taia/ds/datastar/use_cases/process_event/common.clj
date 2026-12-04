@@ -15,13 +15,46 @@
    Plain data: no Ring request. `adapters.handlers.request/->event-msg` builds
    one from a request; `server-event` builds one for a server event.
 
-   BETWEEN the procs and OUT (on the flow's out-chan): {:event :initial-ctx
-   :ctx …} with the same `:mulog-ctx` and `:reply`, plus `:html` once the view
-   has rendered — or an error message when a step threw (`error`, `error-of`)."
+   BETWEEN the controller and the :invoke proc: the incoming message, with the
+   ctx being stepped and taia.state-machines' keys (`:to-invoke` / `:to-machine`
+   in `taia.state-machines.flow`): any key rides along, `:mulog-ctx` and
+   `:reply` included.
+
+   To the view and OUT (on the flow's out-chan): {:event :initial-ctx :ctx …}
+   with the same `:mulog-ctx` and `:reply`, plus `:html` once the view has
+   rendered — or an error message when a step threw (`error`, `error-of`). One
+   per event, or one per step in an `:async?` flow (a connected component's).
+   Errors travel as messages, never to the flow's error-chan."
   (:require
+   [clojure.main :as main]
+   [clojure.string :as str]
    [taia.ds.logging.interface :as log]
    [hyperfiddle.rcf :refer [tests]]
    [spy.core :as spy]))
+
+(defn fn-name
+  "A readable name for a function object, for trace names:
+   my.app.components.chat.chat_actions$root_init → chat-actions/root-init"
+  [f]
+  (let [parts (str/split (main/demunge (-> f class .getName)) #"/")]
+    (if (= 2 (count parts))
+      (str (last (str/split (first parts) #"\.")) "/" (second parts))
+      (str/join "/" parts))))
+
+(tests
+ "fn-name: a fn in a multi-segment ns → last-segment/fn-name"
+ (fn-name clojure.string/blank?) := "string/blank?"
+ (fn-name clojure.core/identity) := "core/identity"
+ "fn-name: an anonymous fn still gives a non-empty string"
+ (-> (fn [_])
+     fn-name
+     string?)
+ := true
+ (-> (fn [_])
+     fn-name
+     count
+     pos?)
+ := true)
 
 (defn server-event
   "The in-chan message for an event the server sends (no request, no

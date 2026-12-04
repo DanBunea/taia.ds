@@ -1,10 +1,15 @@
 (ns taia.ds.datastar.use-cases.process-event
   "The use case: process a component's event. It runs as a
-   `clojure.core.async.flow` of two procs, each in its own namespace:
+   `clojure.core.async.flow` of three procs, each in its own namespace:
 
      in-chan ──▶ :controller ──:to-view──▶ :view ──▶ out-chan
-                 (state machine)            (render)
-                 process-event.controller   process-event.view
+                 (state machine,            (render)
+                  one step at a time)       process-event.view
+                 process-event.controller
+                   │ :to-invoke   ▲ :from-invoke
+                   ▼              │
+                 :invoke  (an invoke's :src, off the controller)
+                 process-event.invoke
 
    The messages are described in `process-event.common`. Everything here is
    plain data in and out: the caller resolves the component (its machine and
@@ -13,10 +18,13 @@
 
    Two lifetimes:
    - a DEFAULT component's event gets a flow of its own (`process-event`):
-     put the event, take the render or time out, stop the flow;
+     put the event, take the render or time out, stop the flow. One render
+     per event: the last step's;
    - a CONNECTED component's flow lives as long as its SSE stream
-     (`start-flow!`), so a later event — a browser POST or a server
-     `send-event!` — goes in through the same in-chan.
+     (`start-flow!` with `:async? true`), so a later event — the connect's
+     INIT or a server `send-event!` — goes in through the same in-chan. Every
+     step is rendered: a state with an :invoke is seen (a spinner, say) while
+     its :src runs, then where it lands.
    Either way nothing is kept between events: each starts from the client's
    signals (a click) or from the machine's initial state (a server event,
    which brings what it needs as its params)."
@@ -25,6 +33,7 @@
    [clojure.core.async.flow :as a.flow]
    [taia.ds.datastar.use-cases.process-event.common :as common]
    [taia.ds.datastar.use-cases.process-event.controller :as controller]
+   [taia.ds.datastar.use-cases.process-event.invoke :as invoke]
    [taia.ds.datastar.use-cases.process-event.view :as view]
    [taia.ds.logging.interface :as log]
    [hyperfiddle.rcf :refer [tests]]
@@ -41,8 +50,10 @@
 (defn start-flow!
   "Builds, starts and resumes a component's flow. `component` is the resolved
    component — {:machine-var :component-fn-var} — plus its :component-name and
-   :component-id. Returns {:flow :in-chan :out-chan :component-name :component-id}."
-  [{:keys [machine-var component-fn-var component-name component-id]}]
+   :component-id, and `:async?`: every step rendered (a connected component),
+   or only an event's last (the default). Returns {:flow :in-chan :out-chan
+   :component-name :component-id}."
+  [{:keys [machine-var component-fn-var component-name component-id async?]}]
   (let [in-chan  (chan 16)
         out-chan (chan 16)
         g        (a.flow/create-flow
@@ -50,11 +61,16 @@
                                              :args {:machine-var    machine-var
                                                     :component-name component-name
                                                     :component-id   component-id
-                                                    :in-chan        in-chan}}
+                                                    :in-chan        in-chan
+                                                    :async?         (boolean async?)}}
+                                :invoke     {:proc invoke/proc
+                                             :args invoke/args}
                                 :view       {:proc view/proc
                                              :args {:component-fn-var component-fn-var
                                                     :out-chan         out-chan}}}
-                   :conns      [[[:controller :to-view] [:view :from-controller]]]
+                   :conns      [[[:controller :to-view] [:view :from-controller]]
+                                [[:controller :to-invoke] [:invoke :from-machine]]
+                                [[:invoke :to-machine] [:controller :from-invoke]]]
                    :mixed-exec executor
                    :io-exec    executor})]
     (a.flow/start g)
@@ -297,3 +313,30 @@
  := [:p :running 4 {}]
 
  (stop-flow! connected))
+
+(tests
+ (def ^:private save-machine
+   {:id :save :initial :editing
+    :states {:editing {:on {:SAVE {:target :saving}}}
+             :saving  {:invoke {:src      (fn [ctx] {:saved (get-in ctx [:memory :draft])})
+                                :on-done  {:target  :saved
+                                           :actions (fn [ctx {:keys [saved]}] (assoc-in ctx [:memory :saved] saved))}}}
+             :saved   {}}})
+ (def ^:private save-view (fn [ctx] [:p (:state ctx) (get-in ctx [:memory :saved])]))
+ (def ^:private save-component {:machine-var #'save-machine :component-fn-var #'save-view
+                                :component-name :save :component-id "s1"})
+
+ "END TO END, one-shot, an invoke: its :src runs in the :invoke proc and the
+  one render is where it landed"
+ (-> save-component
+     (process-event {:event ["save" {}] :signals {:state "editing" :draft "hi"}})
+     :html)
+ := [:p :saved "hi"]
+
+ "END TO END, an :async? flow (a connected component's), an invoke: every step
+  is rendered, the invoking state first, then where it landed"
+ (def ^:private async-flow (start-flow! (assoc save-component :async? true)))
+ (put! (:in-chan async-flow) {:event ["save" {}] :signals {:state "editing" :draft "hi"}})
+ (:html (await-render (:out-chan async-flow) :save "save")) := [:p :saving nil]
+ (:html (await-render (:out-chan async-flow) :save "save")) := [:p :saved "hi"]
+ (stop-flow! async-flow))

@@ -14,12 +14,15 @@
    about one event, each assertion runs that event again. Each block has a
    small helper that runs one event of its example from such a store."
   (:require
+   [clojure.core.async :as a]
    [clojure.string :as str]
    [hyperfiddle.rcf :refer [tests]]
    [taia.ds.datastar.interface :as ds]
    [spy.core :as spy]
+   [taia.ds.examples.core :as core]
    [taia.ds.examples.components.live.countdown-controller :as countdown]
    [taia.ds.examples.components.live.live-counter-controller :as live]
+   [taia.ds.examples.components.live.live-weather-controller :as live-weather]
    [taia.ds.examples.components.weather.weather-api :as weather-api]
    [taia.ds.examples.test-support :as ts :refer [run step testid-text]]))
 
@@ -657,3 +660,121 @@
                    [:browser "start"])
    := {:memory {} :state :running :html _ :ctx _}
    (spy/called-once-with? countdown/start-ticker! "countdown1" "tester" 5) := true))
+
+(tests
+ ;; Live weather is CONNECTED and its INIT invokes. Cases that INIT start a
+ ;; headless flow (`ts/connect`: the final render only, unless a case asks for
+ ;; {:async? true}, what a connection's flow runs with) and stub the
+ ;; refresher, which would send real REFRESHes. Each case starts from an empty
+ ;; `!watched`.
+ (defn- with-live-weather-flow
+   "Starts a live-weather flow headless (`opts` merged into the flow's), INITs
+    it from `memory`, calls `f` with [flow init-result], stops the flow."
+   [opts memory f]
+   (ds/set-component-search-paths! core/search-paths)
+   (let [cf (ds/start-component-flow! (merge {:component-name "live.live-weather" :component-id "liveweather1"} opts))]
+     (try
+       (f cf (ds/run-flow-event! cf (ts/request "liveweather1" {:memory memory}) "init"))
+       (finally
+         (ds/stop-component-flow! cf)))))
+
+ "8 live weather: INIT goes straight to the invoke and lands in :loaded — no
+  skeleton, no LOAD; it starts the tab's refresher, and the city it found is
+  the one the refresher sends"
+ (reset! live-weather/!watched {})
+ (with-redefs [weather-api/fetch-current-weather (spy/spy (fn [_] {:place "Barcelona, Spain" :temperature 19.1}))
+               live-weather/start-refresher!     (spy/spy)]
+   (with-live-weather-flow {} {} (fn [_ {:keys [ctx]}] [(:state ctx) (:memory ctx) (:via ctx)]))
+   := [:loaded {:city "Barcelona"} "connected"]
+   (spy/called-with? weather-api/fetch-current-weather "Barcelona") := true
+   (spy/called-with? live-weather/start-refresher! "liveweather1" "tester") := true
+   @live-weather/!watched := {["liveweather1" "tester"] "Barcelona"})
+
+ "8 live weather: on a reconnect INIT keeps the city in the tab's signals"
+ (reset! live-weather/!watched {})
+ (with-redefs [weather-api/fetch-current-weather (spy/spy (fn [_] {:place "Lima, Peru" :temperature 21.0}))
+               live-weather/start-refresher!     (spy/spy)]
+   (with-live-weather-flow {} {:city "Lima"} (fn [_ {:keys [ctx]}] [(:state ctx) (:memory ctx)]))
+   := [:loaded {:city "Lima"}]
+   (spy/called-with? weather-api/fetch-current-weather "Lima") := true)
+
+ "8 live weather: in a connection's flow ({:async? true}) the INIT is
+  answered with the :fetching render (the spinner), and :loaded comes out
+  after it"
+ (reset! live-weather/!watched {})
+ (with-redefs [weather-api/fetch-current-weather (fn [_] {:place "Barcelona, Spain" :temperature 19.1})
+               live-weather/start-refresher!     (spy/spy)]
+   (with-live-weather-flow
+     {:async? true}
+     {}
+     (fn [cf {:keys [ctx html]}]
+       [(:state ctx)
+        (testid-text html "fetching")
+        (-> (a/alts!! [(:out-chan cf) (a/timeout 2000)]) first :ctx :state)]))
+   := [:fetching "Fetching the weather in Barcelona…" :loaded])
+
+ "8 live weather: REFRESH is a server event — no signals, so it brings the
+  city; it goes through :fetching to :loaded, and does not change what the
+  tab watches (a server event has no user)"
+ (reset! live-weather/!watched {})
+ (with-redefs [weather-api/fetch-current-weather (spy/spy (fn [_] {:place "Oslo, Norway" :temperature -1.4}))
+               live-weather/start-refresher!     (spy/spy)]
+   (with-live-weather-flow
+     {}
+     {}
+     (fn [cf _]
+       (reset! live-weather/!watched {})
+       (let [{:keys [ctx]} (ts/server-event cf "refresh" {:city "Oslo"})]
+         [(:state ctx) (:memory ctx) (:via ctx) (:place (:weather ctx))])))
+   := [:loaded {:city "Oslo"} "refreshed by the server" "Oslo, Norway"]
+   @live-weather/!watched := {})
+
+ "8 live weather: SEARCH is a one-shot browser event — ?city= goes into
+  :memory before the invoke reads it, and the city found becomes the one this
+  user's refresher sends"
+ (reset! live-weather/!watched {})
+ (with-redefs [weather-api/fetch-current-weather (spy/spy (fn [_] {:place "Oslo, Norway" :temperature -1.4}))]
+   (run "live.live-weather" "liveweather1" {:memory {:city "Barcelona"} :state :loaded :params {:city "Oslo"} :user "alice"} "search")
+   := {:memory {:city "Oslo"} :state :loaded :html _ :ctx _}
+   (spy/called-with? weather-api/fetch-current-weather "Oslo") := true
+   @live-weather/!watched := {["liveweather1" "alice"] "Oslo"})
+
+ "8 live weather: a refused lookup lands in :failed with its message, and
+  the tab keeps watching the city it had"
+ (reset! live-weather/!watched {["liveweather1" "alice"] "Barcelona"})
+ (with-redefs [weather-api/fetch-current-weather (fn [city] (throw (ex-info "nope" {:message (str "No place called '" city "' was found.")})))]
+   (-> (run "live.live-weather" "liveweather1" {:memory {:city "Nowhere"} :state :loaded :user "alice"} "search")
+       :html
+       (testid-text "error"))
+   := "No place called 'Nowhere' was found."
+   (:state (run "live.live-weather" "liveweather1" {:memory {:city "Nowhere"} :state :loaded :user "alice"} "search"))
+   := :failed
+   @live-weather/!watched := {["liveweather1" "alice"] "Barcelona"})
+
+ "8 live weather: the search bar posts one-shot events to /ds/nds/ with the
+  tab's ?user=, never to the nds-connect path; a quick pick adds its city"
+ (with-redefs [weather-api/fetch-current-weather (fn [_] {:place "Oslo, Norway" :temperature -1.4})]
+   (-> (run "live.live-weather" "liveweather1" {:memory {:city "Barcelona"} :state :loaded :params {:city "Oslo"}} "search")
+       :html
+       ts/extract-post-urls
+       set)
+   := #{"/ds/nds/live.live-weather/liveweather1/search?user="}
+   (-> (run "live.live-weather" "liveweather1" {:memory {:city "Barcelona"} :state :loaded :params {:city "Oslo"}} "search")
+       :html
+       ts/render-to-hickory
+       (ts/select-by-testid "pick-Oslo")
+       :attrs
+       :data-on:click)
+   := "@post('/ds/nds/live.live-weather/liveweather1/search?user='+$user+'&city=Oslo')")
+
+ "8 live weather: one refresher per tab — a second INIT (a reconnect) starts
+  none; it sends REFRESH with the watched city and stops once send-event!
+  answers false (the stream closed)"
+ (reset! live-weather/!watched {["c1" "u1"] "Oslo"})
+ (with-redefs [live-weather/refresh-ms (constantly 50)
+               ds/send-event!          (spy/spy (constantly false))]
+   (live-weather/start-refresher! "c1" "u1")
+   (live-weather/start-refresher! "c1" "u1")
+   (Thread/sleep 400)
+   (spy/called-once-with? ds/send-event! "c1" "u1" "refresh" {:city "Oslo"}) := true
+   @live-weather/!watched := {}))

@@ -1,5 +1,51 @@
 # Changelog
 
+## 0.6.0 — 2026-12-04
+
+Invokes run off the controller, in a proc of their own, and a connected component renders every
+step: a state with an `:invoke` shows while its `:src` runs. The machine is now stepped by
+[taia.state-machines](https://github.com/DanBunea/taia.state-machines) 0.2.7.
+
+### Upgrading from 0.5.x
+
+- Nothing to change in a one-shot component: it still answers with one render, its last step's.
+- A **connected** component now renders the states it passes through, not only where it lands. An
+  INIT or a `send-event!` that enters a state with an `:invoke` pushes that state's render first
+  (render something for it: a spinner), then the state the invoke lands in. A one-shot component
+  that loads on open can stay as it is; a connected one can drop its skeleton + LOAD and go
+  straight to the invoke ([example 8](docs/examples/08-live-weather.md)).
+- A slow `:src` no longer holds up a connection's flow: `send-event!`s that arrive while it runs
+  are handled meanwhile. Its `:on-done` comes back with the ctx it started from, so the state it
+  lands in should not re-render from that ctx what those events rendered since.
+- `io.github.danbunea/taia.state-machines` comes in as a dependency (with the jar's pom).
+
+### Changes
+
+- **Invokes run in a proc of their own.** The component flow has a third proc, `:invoke`, in a
+  cycle with the controller: the controller takes one step at a time and hands an `:invoke`'s
+  `:src` to it; its outcome comes back as the next step. Both are taia.state-machines' flow steps
+  (`io.github.danbunea/taia.state-machines` 0.2.7, a new dependency), each `:src` run under the
+  sender's trace.
+- **A connected component renders every step.** Its flow is `:async?`: a state with an `:invoke`
+  is pushed down the stream while its `:src` runs, then where it lands. The connect's INIT answers
+  with its first render; the ones after it go down the stream. One-shot events are unchanged: one
+  render, the last step's.
+- Example 8, **Live weather** (`live.live-weather`): example 6 as a connected component. INIT
+  goes straight to the state with the `:invoke`, so the spinner answers it and the weather comes
+  down the stream (no skeleton, no LOAD); a server-side refresher sends REFRESH with
+  `send-event!`.
+- Docs: the component-flow animations draw the `:invoke` proc (idle for the counters), and a third
+  one, `connected-invoke-flow.gif`, follows a connected component's INIT into a state with an
+  `:invoke`: the spinner first, the `:src` in `:invoke`, the landed state down the stream.
+- `bb dev [port]` (also `PORT` / `NREPL_PORT`), in taia.ds and in the template: another port when
+  7788 is taken, the nREPL on the next one up. A port already in use now stops `bb dev` with a
+  message naming it and how to pick another, instead of a `BindException`.
+- Build: the version is `version` in `build.clj` (it was `0.1.<git commit count>`, so a plain
+  `bb jar` built 0.1.42 after 0.5.0). `bb deploy` refuses a version the README, `template.edn`,
+  the CHANGELOG and the `v<version>` tag on HEAD do not all agree on.
+- Internal: `domain.event/transition` is replaced by `machine-input` / `with-from-state` (the
+  controller steps itself); `fn-name` moved to `process-event.common`.
+
 ## 0.5.0 — 2026-12-02
 
 Datastar 1.0.5 (the bundled `datastar.js`) with the Clojure SDK 1.0.0-RC13, and three reconnect

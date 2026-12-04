@@ -2,7 +2,7 @@
   "State machine for example 6.
 
    INIT → :loading   renders the skeleton, which posts LOAD on its own
-   LOAD → :fetching  the invoke runs here, synchronously, in the LOAD request
+   LOAD → :fetching  the invoke runs here; the LOAD request is answered where it lands
           :on-done  → :loaded with the weather in top-level ctx
           :on-error → :failed with the message in top-level ctx
    SEARCH            captures ?city= into :memory FIRST (an invoke never sees

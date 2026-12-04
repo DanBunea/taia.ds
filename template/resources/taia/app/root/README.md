@@ -24,7 +24,7 @@ restart. Restart only after changing routes or middleware.
 ## Tasks
 
 ```shell
-bb dev        # app on {{port}} + nREPL on {{nrepl-port}}
+bb dev        # app on {{port}} + nREPL on {{nrepl-port}}; bb dev <port> (or PORT=) for another, nREPL on the next
 bb test       # Kaocha + RCF tests, inline in src and in bases/web/test
 bb e2e-test   # Playwright specs against the app on {{e2e-port}}; bb e2e-test <spec> [--headed]
 bb check      # poly check

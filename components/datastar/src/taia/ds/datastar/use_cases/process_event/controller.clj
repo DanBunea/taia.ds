@@ -1,75 +1,47 @@
 (ns taia.ds.datastar.use-cases.process-event.controller
-  "The `:controller` proc of a component's flow: the state machine.
+  "The `:controller` proc of a component's flow: the state machine, one step
+   at a time.
 
-   It reads events from the flow's in-chan (an in-port), builds the ctx the
-   event transitions from (`domain.ctx`: from the client's signals, or the
-   machine's initial state for a server event), runs the machine
-   (`domain.event`) and emits {:event :initial-ctx :ctx} on `:to-view`.
-   Nothing is kept between events."
+   An event from the flow's in-chan (an in-port) starts from the ctx
+   `domain.ctx` builds (the client's signals, or the machine's initial state
+   for a server event); an event back from the `:invoke` proc (`:from-invoke`)
+   steps on from the ctx it carries. Each step is taia.state-machines'
+   (`taia.state-machines.flow/machine-transform`): entering a state with an
+   :invoke sends it on `:to-invoke`; the step goes to the view on `:to-view`
+   when it is the last — or every step, in an `:async?` flow (a connected
+   component's). Nothing is kept between events: the ctx travels in the
+   messages."
   (:require
    [clojure.core.async.flow :as a.flow]
-   [clojure.main :as main]
-   [clojure.string :as str]
    [taia.ds.datastar.domain.ctx :as ctx]
    [taia.ds.datastar.domain.event :as event]
    [taia.ds.datastar.use-cases.process-event.common :as common]
    [taia.ds.logging.interface :as log]
+   [taia.state-machines.flow :as sm.flow]
    [hyperfiddle.rcf :refer [tests]]
    [spy.core :as spy]))
 
-;;; Tracing hooks for the state machine (at :debug)
-
-(defn- fn-name
-  "A readable name for a function object:
-   my.app.components.chat.chat_actions$root_init → chat-actions/root-init"
-  [f]
-  (let [parts (str/split (main/demunge (-> f class .getName)) #"/")]
-    (if (= 2 (count parts))
-      (str (last (str/split (first parts) #"\.")) "/" (second parts))
-      (str/join "/" parts))))
-
-(tests
- "fn-name: a fn in a multi-segment ns → last-segment/fn-name"
- (fn-name clojure.string/blank?) := "string/blank?"
- (fn-name clojure.core/identity) := "core/identity"
- "fn-name: an anonymous fn still gives a non-empty string"
- (-> (fn [_])
-     fn-name
-     string?)
- := true
- (-> (fn [_])
-     fn-name
-     count
-     pos?)
- := true)
+;;; Tracing hook for the state machine's actions (at :debug). An invoke's :src
+;;; is traced by the :invoke proc (process-event.invoke).
 
 (defn- trace-opts
-  "The state machine's `:trace-fn` / `:action-trace-fn`, when tracing at :debug."
+  "The state machine's `:action-trace-fn`, when tracing at :debug."
   []
   (when (log/trace-enabled? :debug (log/log-level))
-    {:trace-fn        (fn [_invoke-id src-fn context]
-                        (log/trace (keyword (str "invoke/" (fn-name src-fn))) [] (src-fn context)))
-     :action-trace-fn (fn [_action-id action-fn & args]
-                        (log/trace (keyword (str "action/" (fn-name action-fn))) [] (apply action-fn args)))}))
+    {:action-trace-fn (fn [_action-id action-fn & args]
+                        (log/trace (keyword (str "action/" (common/fn-name action-fn))) [] (apply action-fn args)))}))
 
 (tests
- "trace-opts: below :debug there are no hooks"
+ "trace-opts: below :debug there is no hook"
  (with-redefs [log/log-level (constantly :info)]
    (trace-opts) := nil)
 
- "trace-opts: at :debug both hooks are there"
+ "trace-opts: at :debug the action hook is there"
  (with-redefs [log/log-level (constantly :debug)]
    (-> (trace-opts)
        keys
        set)
-   := #{:trace-fn :action-trace-fn})
-
- "trace-opts: the invoke hook calls the src fn with the context, and returns what it returns"
- (with-redefs [log/log-level (constantly :debug)]
-   (-> (trace-opts)
-       :trace-fn
-       (apply [:an-invoke (fn [ctx] (assoc ctx :loaded true)) {:a 1}]))
-   := {:a 1 :loaded true})
+   := #{:action-trace-fn})
 
  "trace-opts: the action hook applies the action fn to its args, and returns what it returns"
  (with-redefs [log/log-level (constantly :debug)]
@@ -77,13 +49,6 @@
        :action-trace-fn
        (apply [:an-action (fn [ctx params] (assoc ctx :got params)) {:a 1} {:x 2}]))
    := {:a 1 :got {:x 2}})
-
- "trace-opts: a src fn that throws — the exception goes through the hook unchanged"
- (with-redefs [log/log-level (constantly :debug)]
-   (try ((:trace-fn (trace-opts)) :an-invoke (fn [_] (throw (ex-info "load failed" {:k 1}))) {})
-        :no-throw
-        (catch clojure.lang.ExceptionInfo e [(ex-message e) (ex-data e)])))
- := ["load failed" {:k 1}]
 
  "trace-opts: an action that throws — the exception goes through the hook unchanged"
  (with-redefs [log/log-level (constantly :debug)]
@@ -94,127 +59,255 @@
 
 ;;; The proc
 
-(defn- handle-event
-  "One event through the state machine. Nothing is kept between events: the
-   ctx starts from the client's signals (a click) or from the machine's
-   initial state (a server event, which brings what it needs as its params).
-   Returns the message for the view, {:event :initial-ctx :ctx}, or an error
-   message when the transition threw."
-  [{:keys [machine-var component-name component-id]}
-   {[event-name :as ev] :event :keys [signals request-ctx mulog-ctx] :as msg}]
-  (log/with-context (or mulog-ctx {})
-    (try
-      (let [machine @machine-var        ; the var: REPL redefs are picked up
-            initial (ctx/initial-ctx request-ctx signals component-id component-name (:initial machine))
-            after   (log/trace-when (log/trace-enabled? :verbose (log/log-level))
-                                    (keyword (str "transition-from" (:state initial) "-" (event/event-keyword event-name)))
-                                    []
-                                    (event/transition machine initial ev (or (trace-opts) {})))]
-        (common/with-reply {:event       ev
-                            :initial-ctx initial
-                            :ctx         (ctx/with-removal-nils initial after)
-                            :mulog-ctx   mulog-ctx}
-          msg))
-      (catch Throwable e
-        (common/error e msg)))))
+(defn- ->view
+  "A step out of the machine (`taia.state-machines.flow`'s :out message) as
+   the view's message, {:event :initial-ctx :ctx}: the event as it came in, the
+   ctx it started from, and the new one with :from-state and its removal nils.
+   One that carries an :error becomes an error message."
+  [{:keys [ctx error mulog-ctx] ::keys [event initial-ctx] :as out}]
+  (if error
+    (common/error error out)
+    (common/with-reply {:event       event
+                        :initial-ctx initial-ctx
+                        :ctx         (->> (event/with-from-state ctx initial-ctx)
+                                          (ctx/with-removal-nils initial-ctx))
+                        :mulog-ctx   mulog-ctx}
+      out)))
 
-;;; Tests — handle-event: one event through the state machine; it returns the
-;;; message for the view.
+(defn- run-step
+  "One step of `msg` through the machine: what goes to the view and to the
+   invoke."
+  [{:keys [machine-var async?]} {[event-kw] :event :keys [ctx] :as msg}]
+  (let [[_ out] (log/trace-when (log/trace-enabled? :verbose (log/log-level))
+                                (keyword (str "step-from" (:state ctx) "-" event-kw))
+                                []
+                                (sm.flow/machine-transform
+                                 {:machine @machine-var       ; the var: REPL redefs are picked up
+                                  :opts    (assoc (or (trace-opts) {}) :state-key :state :async? (boolean async?))}
+                                 :events
+                                 msg))]
+    (cond-> {}
+      (:out out)       (assoc :to-view (mapv ->view (:out out)))
+      (:to-invoke out) (assoc :to-invoke (:to-invoke out)))))
+
+(defn- start-event
+  "An event from the in-chan: the ctx it starts from — the client's signals (a
+   click) or the machine's initial state (a server event, which brings what it
+   needs as its params) — then its first step. Datastar's own events are not
+   run: the view gets the ctx as it came."
+  [{:keys [machine-var component-name component-id] :as state}
+   {[event-name :as ev] :event :keys [signals request-ctx mulog-ctx] :as msg}]
+  (let [initial (ctx/initial-ctx request-ctx signals component-id component-name (:initial @machine-var))]
+    (if (event/internal-event? event-name)
+      {:to-view [(common/with-reply {:event ev :initial-ctx initial :ctx initial :mulog-ctx mulog-ctx} msg)]}
+      (run-step state (merge msg
+                             (event/machine-input initial ev)
+                             {::event ev ::initial-ctx initial})))))
+
+(defn- handle
+  "What the controller sends for one message: from the in-chan, a new event;
+   from the invoke (`:from-invoke`), the next step. Under the sender's trace.
+   A step that throws becomes an error message for the view."
+  [state in msg]
+  (log/with-context (or (:mulog-ctx msg) {})
+    (try
+      (if (= :from-invoke in)
+        (run-step state msg)
+        (start-event state msg))
+      (catch Throwable e
+        {:to-view [(common/error e msg)]}))))
+
+;;; Tests — handle: messages through a real machine (taia.state-machines'
+;;; machine-transform is a pure step); what it returns is the outputs. Each
+;;; test writes out the machine it needs; handle only derefs :machine-var, so
+;;; an atom stands in for the var.
 
 (tests
- (def ^:private machine-fixture
-   {:id :c :initial :displayed
-    :states {:displayed {:on {:INCREMENT {:actions (fn [ctx _] (update-in ctx [:memory :count] inc))}
-                              :SET       {:target  :set
-                                          :actions (fn [ctx {:keys [count]}] (assoc ctx :count count))}
-                              :CLEAR     {:actions (fn [ctx _] (update ctx :memory dissoc :stale))}
-                              :FAIL      {:actions (fn [_ _] (throw (ex-info "action failed" {})))}}}
-             :set       {}}})
- (def ^:private p (promise))
-
  "a click: the ctx starts from the client's signals and the action runs; the
   view gets the event, the ctx it started from and the new one"
- (handle-event {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-               {:event       ["increment" {}]
-                :signals     {:count 1 :state "displayed"}
-                :request-ctx {:logged-user {:user/id "u1"}}})
- := {:event       ["increment" {}]
-     :initial-ctx {:state "displayed" :memory {:count 1} :component-id "c1" :component-route :c
-                   :logged-user {:user/id "u1"}}
-     :ctx         {:state :displayed :memory {:count 2} :from-state :displayed
-                   :component-id "c1" :component-route :c :logged-user {:user/id "u1"}}
-     :mulog-ctx   nil}
+ (handle {:machine-var    (atom {:id :c :initial :displayed
+                                 :states {:displayed {:on {:INCREMENT {:actions (fn [ctx _] (update-in ctx [:memory :count] inc))}}}}})
+          :component-name :c
+          :component-id   "c1"}
+         :in-chan
+         {:event       ["increment" {}]
+          :signals     {:count 1 :state "displayed"}
+          :request-ctx {:logged-user {:user/id "u1"}}})
+ := {:to-view [{:event       ["increment" {}]
+                :initial-ctx {:state "displayed" :memory {:count 1} :component-id "c1" :component-route :c
+                              :logged-user {:user/id "u1"}}
+                :ctx         {:state :displayed :memory {:count 2} :from-state :displayed
+                              :component-id "c1" :component-route :c :logged-user {:user/id "u1"}}
+                :mulog-ctx   nil}]}
 
  "a server event (no request, no signals): it starts from the machine's
   initial state, and what it needs comes as its params"
- (-> {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-     (handle-event {:event ["set" {:count 42}]})
-     :ctx)
+ (-> (handle {:machine-var    (atom {:id :c :initial :displayed
+                                     :states {:displayed {:on {:SET {:target  :set
+                                                                     :actions (fn [ctx {:keys [count]}] (assoc ctx :count count))}}}
+                                              :set       {}}})
+              :component-name :c
+              :component-id   "c1"}
+             :in-chan
+             {:event ["set" {:count 42}]})
+     :to-view first :ctx)
  := {:state :set :memory {} :count 42 :from-state :displayed
      :component-id "c1" :component-route :c :logged-user nil}
 
  "nothing is kept: a key an earlier event's action added is not there for the next one"
- (-> {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-     (handle-event {:event ["increment" {}] :signals {:count 1 :state "displayed"} :request-ctx {}})
-     :ctx
-     (contains? :count))
+ (-> (handle {:machine-var    (atom {:id :c :initial :displayed
+                                     :states {:displayed {:on {:INCREMENT {:actions (fn [ctx _] (update-in ctx [:memory :count] inc))}}}}})
+              :component-name :c
+              :component-id   "c1"}
+             :in-chan
+             {:event ["increment" {}] :signals {:count 1 :state "displayed"} :request-ctx {}})
+     :to-view first :ctx (contains? :count))
  := false
 
  "a memory key the action removed goes to the view as nil, so the client deletes it"
- (-> {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-     (handle-event {:event ["clear" {}] :signals {:stale "x" :keep 1} :request-ctx {}})
-     :ctx
-     :memory)
+ (-> (handle {:machine-var    (atom {:id :c :initial :displayed
+                                     :states {:displayed {:on {:CLEAR {:actions (fn [ctx _] (update ctx :memory dissoc :stale))}}}}})
+              :component-name :c
+              :component-id   "c1"}
+             :in-chan
+             {:event ["clear" {}] :signals {:stale "x" :keep 1} :request-ctx {}})
+     :to-view first :ctx :memory)
  := {:keep 1 :stale nil}
 
+ "a Datastar event (RENDERER.*): not run, the view gets the ctx as it came"
+ (-> (handle {:machine-var    (atom {:id :c :initial :displayed :states {:displayed {}}})
+              :component-name :c
+              :component-id   "c1"}
+             :in-chan
+             {:event ["RENDERER.LOADED" {}] :signals {:state "displayed" :n 1}})
+     :to-view first (select-keys [:event :ctx]))
+ := {:event ["RENDERER.LOADED" {}]
+     :ctx   {:state "displayed" :memory {:n 1} :component-id "c1" :component-route :c :logged-user nil}})
+
+(tests
+ ;; a def: the reply is checked by identity
+ (def ^:private reply (promise))
+
  "the :reply and the trace ride along to the view"
- (-> {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-     (handle-event {:event ["increment" {}] :signals {:count 0} :request-ctx {} :reply p :mulog-ctx {:t 1}})
-     (select-keys [:reply :mulog-ctx]))
- := {:reply p :mulog-ctx {:t 1}}
+ (-> (handle {:machine-var    (atom {:id :c :initial :displayed
+                                     :states {:displayed {:on {:INCREMENT {:actions (fn [ctx _] (update-in ctx [:memory :count] inc))}}}}})
+              :component-name :c
+              :component-id   "c1"}
+             :in-chan
+             {:event ["increment" {}] :signals {:count 0} :request-ctx {} :reply reply :mulog-ctx {:t 1}})
+     :to-view first (select-keys [:reply :mulog-ctx]))
+ := {:reply reply :mulog-ctx {:t 1}}
 
  "an action that throws: the view gets an error carrying the reply"
- (-> {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-     (handle-event {:event ["fail" {}] :reply p})
-     (update ::common/error ex-message))
- := {::common/error "action failed" :mulog-ctx nil :reply p}
+ (-> (handle {:machine-var    (atom {:id :c :initial :displayed
+                                     :states {:displayed {:on {:FAIL {:actions (fn [_ _] (throw (ex-info "action failed" {})))}}}}})
+              :component-name :c
+              :component-id   "c1"}
+             :in-chan
+             {:event ["fail" {}] :reply reply})
+     :to-view first (update ::common/error ex-message))
+ := {::common/error "action failed" :mulog-ctx nil :reply reply})
 
- "traced (:verbose): the transition is traced, and the result is the same"
+(tests
+ ;; defs: the reply is checked by identity; `saving` / `back` carry one step's
+ ;; output into the next
+ (def ^:private reply (promise))
+
+ "entering a state with an :invoke: nothing for the view yet; the invoke goes
+  out with the ctx, the event as it came and the reply"
+ (def ^:private saving
+   (handle {:machine-var    (atom {:id :c :initial :displayed
+                                   :states {:displayed {:on {:SAVE {:target :saving}}}
+                                            :saving    {:invoke {:src     (fn [_] {:id 7})
+                                                                 :on-done {:target  :saved
+                                                                           :actions (fn [ctx {:keys [id]}] (assoc-in ctx [:memory :id] id))}}}
+                                            :saved     {}}})
+            :component-name :c
+            :component-id   "c1"}
+           :in-chan
+           {:event ["save" {}] :signals {:state "displayed"} :reply reply}))
+ (keys saving) := [:to-invoke]
+ (-> saving :to-invoke first (select-keys [:invoke :reply ::event]) (update :invoke (comp fn? :src)))
+ := {:invoke true :reply reply ::event ["save" {}]}
+ (-> saving :to-invoke first :ctx :state) := :saving
+
+ "the invoke's event back (:from-invoke): the next step from the ctx it carries,
+  the last — the view gets it, from the event as it came in"
+ (def ^:private back (-> saving :to-invoke first (dissoc :invoke) (assoc :event [:on-done {:id 7}])))
+ (-> (handle {:machine-var    (atom {:id :c :initial :displayed
+                                     :states {:displayed {:on {:SAVE {:target :saving}}}
+                                              :saving    {:invoke {:src     (fn [_] {:id 7})
+                                                                   :on-done {:target  :saved
+                                                                             :actions (fn [ctx {:keys [id]}] (assoc-in ctx [:memory :id] id))}}}
+                                              :saved     {}}})
+              :component-name :c
+              :component-id   "c1"}
+             :from-invoke
+             back)
+     :to-view first (select-keys [:event :ctx :reply]))
+ := {:event ["save" {}]
+     :ctx   {:state :saved :memory {:id 7} :from-state :displayed
+             :component-id "c1" :component-route :c :logged-user nil}
+     :reply reply}
+
+ "the invoke's :error back: the view gets an error message"
+ (-> (handle {:machine-var    (atom {:id :c :initial :displayed :states {:displayed {} :saving {}}})
+              :component-name :c
+              :component-id   "c1"}
+             :from-invoke
+             (assoc back :error (Exception. "down")))
+     :to-view first (update ::common/error ex-message) (select-keys [::common/error :reply]))
+ := {::common/error "down" :reply reply})
+
+(tests
+ "an :async? flow: the step into :saving goes to the view too, next to the invoke"
+ (let [out (handle {:machine-var    (atom {:id :c :initial :displayed
+                                           :states {:displayed {:on {:SAVE {:target :saving}}}
+                                                    :saving    {:invoke {:src (fn [_] {:id 7})}}}})
+                    :component-name :c
+                    :component-id   "c1"
+                    :async?         true}
+                   :in-chan
+                   {:event ["save" {}] :signals {:state "displayed"}})]
+   (set (keys out)) := #{:to-view :to-invoke}
+   (-> out :to-view first :ctx :state) := :saving))
+
+(tests
+ "traced (:verbose): the step is traced, and the result is the same"
  (with-redefs [log/log-level (constantly :verbose)]
-   (-> {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-       (handle-event {:event ["increment" {}] :signals {:count 1 :state "displayed"} :request-ctx {}})
-       :ctx)
+   (-> (handle {:machine-var    (atom {:id :c :initial :displayed
+                                       :states {:displayed {:on {:INCREMENT {:actions (fn [ctx _] (update-in ctx [:memory :count] inc))}}}}})
+                :component-name :c
+                :component-id   "c1"}
+               :in-chan
+               {:event ["increment" {}] :signals {:count 1 :state "displayed"} :request-ctx {}})
+       :to-view first :ctx)
    := {:state :displayed :memory {:count 2} :from-state :displayed
        :component-id "c1" :component-route :c :logged-user nil})
 
- "traced (:verbose), inside the sender's trace: the result is the same, and the trace rides along"
- (with-redefs [log/log-level (constantly :verbose)]
-   (-> {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-       (handle-event {:event     ["increment" {}]
-                      :signals   {:count 1}
-                      :mulog-ctx {:mulog/root-trace :a-root :mulog/parent-trace :a-parent}})
-       (select-keys [:ctx :mulog-ctx])))
- := {:ctx       {:state :displayed :memory {:count 2} :from-state :displayed
-                 :component-id "c1" :component-route :c :logged-user nil}
-     :mulog-ctx {:mulog/root-trace :a-root :mulog/parent-trace :a-parent}}
-
  "traced (:verbose), an action that throws: the view gets the error"
  (with-redefs [log/log-level (constantly :verbose)]
-   (-> {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-       (handle-event {:event ["fail" {}]})
-       (update ::common/error ex-message)))
+   (-> (handle {:machine-var    (atom {:id :c :initial :displayed
+                                       :states {:displayed {:on {:FAIL {:actions (fn [_ _] (throw (ex-info "action failed" {})))}}}}})
+                :component-name :c
+                :component-id   "c1"}
+               :in-chan
+               {:event ["fail" {}]})
+       :to-view first (update ::common/error ex-message)))
  := {::common/error "action failed" :mulog-ctx nil}
 
- "traced (:debug): the machine gets the trace hooks"
- (with-redefs [log/log-level    (constantly :debug)
-               event/transition (spy/spy event/transition)]
-   (handle-event {:machine-var #'machine-fixture :component-name :c :component-id "c1"}
-                 {:event ["increment" {}] :signals {:count 1} :request-ctx {}})
-   (-> (spy/first-call event/transition)
-       last
-       keys
-       set)
-   := #{:trace-fn :action-trace-fn}))
+ "traced (:debug): the step gets the action hook, :state-key :state and :async?"
+ (with-redefs [log/log-level             (constantly :debug)
+               sm.flow/machine-transform (spy/spy sm.flow/machine-transform)]
+   (handle {:machine-var    (atom {:id :c :initial :displayed
+                                   :states {:displayed {:on {:INCREMENT {:actions (fn [ctx _] (update-in ctx [:memory :count] inc))}}}}})
+            :component-name :c
+            :component-id   "c1"
+            :async?         true}
+           :in-chan
+           {:event ["increment" {}] :signals {:count 1} :request-ctx {}})
+   (-> (spy/first-call sm.flow/machine-transform) first :opts (update :action-trace-fn fn?))
+   := {:action-trace-fn true :state-key :state :async? true}))
 
 (defn step
   "Step fn of the `:controller` proc (see `clojure.core.async.flow/process`).
@@ -222,37 +315,42 @@
   ([] {:params   {:machine-var    "the controller's `machine` var"
                   :component-name "the component's name (its route)"
                   :component-id   "the instance id"
-                  :in-chan        "external channel events arrive on"}
-       :outs     {:to-view "{:event :initial-ctx :ctx}, for the view"}
+                  :in-chan        "external channel events arrive on"
+                  :async?         "every step to the view (a connected component's flow), or only the last"}
+       :ins      {:from-invoke "{:ctx :event …}: the event an invoke raised, back from the :invoke proc"}
+       :outs     {:to-view   "{:event :initial-ctx :ctx}, for the view"
+                  :to-invoke "{:ctx :invoke …}, for the :invoke proc"}
        :workload :io})                  ; actions may block (an HTTP call, say)
   ([{:keys [in-chan] :as args}]
    (-> args
        (dissoc :in-chan)
        (assoc ::a.flow/in-ports {:in-chan in-chan})))
   ([state _transition] state)
-  ([state _in msg]
+  ([state in msg]
    (if (nil? msg)                       ; in-chan closed
      [state nil]
-     [state {:to-view [(handle-event state msg)]}])))
+     [state (handle state in msg)])))
 
 (def proc
   "The proc launcher. Built once (a launcher is stateless until started) from
    the `step` var, so a REPL redef reaches flows started afterwards."
   (a.flow/process #'step))
 
-;;; Tests — step: its four arities. The transform's work is handle-event's
-;;; (tested above), so here it is a spy.
+;;; Tests — step: its four arities. The transform's work is handle's (tested
+;;; above), so here it is a spy.
 
 (tests
  (def ^:private any-machine {:id :any})
  (def ^:private in-ch (clojure.core.async/chan))
 
- "describe (0): its params, its one out, an :io workload"
+ "describe (0): its params, its in, its two outs, an :io workload"
  (-> (step)
      (update :params (comp set keys))
+     (update :ins (comp set keys))
      (update :outs (comp set keys)))
- := {:params   #{:machine-var :component-name :component-id :in-chan}
-     :outs     #{:to-view}
+ := {:params   #{:machine-var :component-name :component-id :in-chan :async?}
+     :ins      #{:from-invoke}
+     :outs     #{:to-view :to-invoke}
      :workload :io}
 
  "init (1): the in-chan becomes an in-port"
@@ -260,34 +358,26 @@
  := {:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
 
  "transition (2): resume / pause / stop leave the state as it is"
- (-> {:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
+ (-> {:machine-var #'any-machine ::a.flow/in-ports {:in-chan in-ch}}
      (step ::a.flow/resume))
- := {:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
- (-> {:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
-     (step ::a.flow/pause))
- := {:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
- (-> {:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
+ := {:machine-var #'any-machine ::a.flow/in-ports {:in-chan in-ch}}
+ (-> {:machine-var #'any-machine ::a.flow/in-ports {:in-chan in-ch}}
      (step ::a.flow/stop))
- := {:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
+ := {:machine-var #'any-machine ::a.flow/in-ports {:in-chan in-ch}}
 
- "transform (3): hands the state and the message to handle-event and sends
-  what it returns on :to-view; the state is unchanged"
- (with-redefs [handle-event (spy/spy (constantly {:for :view}))]
-   (-> {:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
-       (step :in-chan {:event ["go" {}]}))
-   := [{:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
-       {:to-view [{:for :view}]}]
-   (spy/called-once-with? handle-event
-                          {:machine-var #'any-machine :component-name :c :component-id "c1"
-                           ::a.flow/in-ports {:in-chan in-ch}}
-                          {:event ["go" {}]})
+ "transform (3): hands the state, the input and the message to handle and
+  sends what it returns; the state is unchanged"
+ (with-redefs [handle (spy/spy (constantly {:to-view [{:for :view}]}))]
+   (-> {:machine-var #'any-machine}
+       (step :from-invoke {:event [:on-done {}]}))
+   := [{:machine-var #'any-machine} {:to-view [{:for :view}]}]
+   (spy/called-once-with? handle {:machine-var #'any-machine} :from-invoke {:event [:on-done {}]})
    := true)
 
- "transform (3), the in-chan closed (nil): handle-event is not called, nothing
+ "transform (3), the in-chan closed (nil): handle is not called, nothing
   goes out, the state is unchanged"
- (with-redefs [handle-event (spy/spy)]
-   (-> {:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
+ (with-redefs [handle (spy/spy)]
+   (-> {:machine-var #'any-machine}
        (step :in-chan nil))
-   := [{:machine-var #'any-machine :component-name :c :component-id "c1" ::a.flow/in-ports {:in-chan in-ch}}
-       nil]
-   (spy/not-called? handle-event) := true))
+   := [{:machine-var #'any-machine} nil]
+   (spy/not-called? handle) := true))

@@ -1,6 +1,6 @@
 # Examples
 
-Seven components, one concept each, in `bases/examples/src/taia/ds/examples/components/`. Run them:
+Eight components, one concept each, in `bases/examples/src/taia/ds/examples/components/`. Run them:
 
 ```shell
 bb dev          # prints the examples URL
@@ -34,6 +34,7 @@ and an executable spec in
 | [5 · TodoMVC](05-todomvc.md) | query-string params, filters, inline editing, keyboard expressions | `todomvc.todomvc` |
 | [6 · Weather](06-weather.md) | an invoke calling a public API, lazy-load skeleton, `data-indicator`, the error path | `weather.weather` |
 | [7 · Countdown](07-countdown.md) | a connected component the server drives with `send-event!`; each server event carries its state as params | `live.countdown` |
+| [8 · Live weather](08-live-weather.md) | a connected component whose INIT invokes: the spinner answers the INIT, the weather comes down the stream; a server refresh | `live.live-weather` |
 
 The application around them — the `/ds` routes, middleware, the server — is
 [`core.clj`](../../bases/examples/src/taia/ds/examples/core.clj); the page that mounts them is the

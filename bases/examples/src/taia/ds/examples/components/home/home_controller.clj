@@ -31,7 +31,10 @@
     :doc "06-weather.md"}
    {:example "countdown" :title "7 · Countdown" :component "live.countdown" :cid "countdown1" :connected? true
     :summary "A connected component the server drives with `send-event!` (each TICK carries the value to show); clicks run through the same flow."
-    :doc "07-countdown.md"}])
+    :doc "07-countdown.md"}
+   {:example "live-weather" :title "8 · Live weather" :component "live.live-weather" :cid "liveweather1" :connected? true
+    :summary "A connected component whose INIT invokes: the spinner answers the INIT, the `:src` runs in the flow's invoke proc, the weather comes down the stream; the server refreshes it with `send-event!`."
+    :doc "08-live-weather.md"}])
 
 (defn find-example [name]
   (first (filter #(= name (:example %)) examples)))

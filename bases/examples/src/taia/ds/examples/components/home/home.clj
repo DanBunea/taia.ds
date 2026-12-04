@@ -44,6 +44,8 @@
    pre{background:#f3f4f6;padding:.75rem;border-radius:8px;overflow:auto;font-size:.85rem}
    details.inspect{margin-top:1rem;border-top:1px dashed #d1d5db;padding-top:.5rem}details.inspect summary{cursor:pointer;font-size:.8rem}details.inspect pre{margin:.5rem 0 0;font-size:.8rem}
    .index li{margin:.75rem 0}.index a{font-weight:600}
+   .spinner{width:2rem;height:2rem;border:3px solid #e5e7eb;border-top-color:#2563eb;border-radius:50%;animation:spin 1s linear infinite}
+   @keyframes spin{to{transform:rotate(360deg)}}
    footer{max-width:720px;margin:2rem auto;padding:0 1rem}")
 
 (defn- init-url

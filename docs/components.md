@@ -93,7 +93,7 @@ effect; a list with no patch at all is answered with an empty body.
 
 ## Loading states
 
-Invokes are synchronous, so never fetch in INIT. Render a skeleton whose `data-init` posts a
+A one-shot request waits for its invokes, so never fetch in INIT. Render a skeleton whose `data-init` posts a
 `LOAD` event, and do the work in the state LOAD enters — first paint is instant and the slow
 request is a second round trip. For feedback while a request is in flight, put
 `data-indicator="_busy"` on the triggering element and bind `data-show` / `data-attr:disabled` to

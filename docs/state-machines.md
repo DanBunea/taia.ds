@@ -54,8 +54,8 @@ JSON array `["editing","address"]`; the pipeline coerces it back to keywords.
 
 ## Invokes
 
-A state with `:invoke` runs its `:src` **synchronously, inside the same transition**, as soon as
-the state is entered:
+A state with `:invoke` runs its `:src` as soon as the state is entered, in the component flow's
+`:invoke` proc; its outcome is the event of the next step:
 
 - `:src` is `(fn [ctx] -> result)`. It gets the ctx only — **not the event params**. Capture any
   param you need in the transition's `:actions` first, then read it from ctx.
@@ -65,8 +65,9 @@ the state is entered:
 - `:on-done` / `:on-error` accept the same forms as transitions, including conditional vectors
   (`:cond` there is `(fn [ctx result])`). If the target state has an invoke too, it runs next.
 
-Because the invoke is synchronous, the render fn never sees the invoking state unless an error
-path lands there: a one-shot request goes `review → saving → done` in one call.
+A one-shot request waits for the last step, so its render fn never sees the invoking state unless
+an error path lands there: it goes `review → saving → done` in one call. A connected component's
+flow renders every step: `saving` is pushed while the `:src` runs, then `done`.
 
 ## Testing a machine
 
@@ -89,7 +90,7 @@ The machine is an [XState](https://stately.ai/docs/xstate)-style statechart as a
 | `on: { EVENT: { target, guard, actions } }` | `{:target … :cond … :actions …}`; several options as a vector, the first passing `:cond` wins |
 | root-level `on` | machine-wide `:on` |
 | `actions` / `assign` | `:actions`, a pure `(fn [ctx event] -> ctx)` returning the new ctx |
-| `invoke: { src, onDone, onError }` | `:invoke {:src f :on-done {…} :on-error {…}}`; `src` is `(fn [ctx] -> result)` and runs synchronously inside the transition |
+| `invoke: { src, onDone, onError }` | `:invoke {:src f :on-done {…} :on-error {…}}`; `src` is `(fn [ctx] -> result)`; a one-shot request waits for it |
 | `machine.transition(state, event)` | `(transition machine ctx [:EVENT params] {:state-key :state})` |
 | `type: 'parallel'`, history states, `after`, `entry` / `exit`, actors | not supported |
 

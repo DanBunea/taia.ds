@@ -1,18 +1,23 @@
 ;; Generates the component-flow animations (SMIL SVGs) in docs/img/:
 ;;
-;;   component-flow.svg   a click on the counter, through the flow and back
-;;   repl-event-flow.svg  a REPL send-event! into a connected component's flow
+;;   component-flow.svg          a click on the counter, through the flow and back
+;;   repl-event-flow.svg         a REPL send-event! into a connected component's flow
+;;   connected-invoke-flow.svg   a connected component whose INIT enters a state
+;;                               with an :invoke: a spinner first, the :src in
+;;                               the invoke proc, the landed state down the stream
 ;;
 ;;   bb scripts/component_flow_svg.clj      ; then `bb component-flow-gif` renders the GIFs
 ;;
-;; Both are drawn after the whiteboard sketch: on the left what talks to the
+;; All are drawn after the whiteboard sketch: on the left what talks to the
 ;; flow (the browser; the REPL), on the right the flow — in-chan → :controller
-;; → :view → out-chan — with the example's real code inside the procs. A
-;; message travels the wires step by step (each scene's steps): it moves, the
-;; box it reaches glows, the caption under the picture explains, next step.
-;; Colours are ramon.css (tbc.polylith); the look follows multi-agent's
-;; architecture video. Keep the code shown in sync with basics/counter*.clj
-;; and live/live_counter*.clj.
+;; → :view → out-chan, and the :invoke proc beside the controller — with the
+;; example's code inside the procs. A message travels the wires step by step
+;; (each scene's steps): it moves, the box it reaches glows, the caption under
+;; the picture explains, next step. Colours are ramon.css (tbc.polylith); the
+;; look follows multi-agent's architecture video. Keep the code shown in sync
+;; with basics/counter*.clj and live/live_counter*.clj; the counters have no
+;; :invoke, so there the invoke proc is drawn idle. The third scene's weather
+;; card is a simplified example 8 (live.live-weather).
 
 (require '[clojure.string :as str])
 
@@ -35,6 +40,7 @@
 (def CTX-C "#7c3aed")     ; the new ctx, controller → view
 (def HTML-C "#059669")    ; the render, view → browser
 (def SERVER-C "#f59e0b")  ; a server event (send-event!)
+(def INVOKE-C "#0284c7")  ; an :invoke, and the event it raises
 (def SANS "Poppins, system-ui, -apple-system, 'Segoe UI', sans-serif")
 (def MONO "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace")
 
@@ -45,8 +51,9 @@
 
 (def left-col {:x 32 :y 96 :w 300 :h 494})
 (def flow-box {:x 420 :y 96 :w 828 :h 494})
-(def controller {:x 540 :y 132 :w 680 :h 196})
-(def view {:x 540 :y 400 :w 680 :h 160})
+(def controller {:x 540 :y 116 :w 680 :h 190})
+(def view {:x 540 :y 420 :w 680 :h 156})
+(def invoke-idle {:x 900 :y 346 :w 320 :h 52})
 (def pill {:w 112 :h 40})
 (def in-chan [420 230])
 (def out-chan [420 520])
@@ -137,6 +144,13 @@
     (str (rect b :rx (/ (:h pill) 2) :fill ACCENT-BG :stroke ACCENT-BORDER :stroke-width 1.5
                :stroke-dasharray (if dashed? "6 5" "none"))
          (text (first at) (+ (second at) 6) (esc label) :text-anchor "middle" :font-size 15 :font-weight 500 :fill ACCENT-TEXT))))
+
+(defn invoke-box
+  "The :invoke proc, idle: dashed and greyed, `note` on its right."
+  [{:keys [x y w h] :as b} note]
+  (str (rect b :rx 12 :fill "#ffffff" :stroke BOX-BORDER :stroke-width 1.5 :stroke-dasharray "6 5")
+       (text (+ x 18) (+ y (/ h 2) 6) "invoke" :font-size 18 :font-weight 600 :fill MUTED)
+       (text (+ x w -16) (+ y (/ h 2) 5) (esc note) :font-size 12 :fill MUTED :text-anchor "end")))
 
 (defn wire [pts & [dashed?]]
   (str "<polyline points=\"" (str/join " " (map #(str/join "," %) pts)) "\" fill=\"none\" stroke=\"" WIRE
@@ -271,8 +285,13 @@
          (proc-box view "view" view-sub)
          (code-block view-code (+ (:x view) 24))
          (wire [[478 230] [536 230]])
-         (wire [[880 330] [880 396]])
-         (text 894 368 ":to-view → :from-controller" :font-size 13 :font-family MONO :fill MUTED)
+         (wire [[660 308] [660 416]])
+         (text 674 368 ":to-view → :from-controller" :font-size 13 :font-family MONO :fill MUTED)
+         (invoke-box invoke-idle "idle · the counter has no :invoke")
+         (wire [[1010 308] [1010 344]] true)
+         (wire [[1110 346] [1110 310]] true)
+         (text 1002 332 ":to-invoke" :font-size 12 :font-family MONO :fill MUTED :text-anchor "end")
+         (text 1118 332 ":from-invoke" :font-size 12 :font-family MONO :fill MUTED)
          (wire [[538 520] [480 520]])
          (chan-pill in-chan "in-chan")
          (chan-pill out-chan "out-chan")
@@ -280,6 +299,7 @@
         (merge {:flow       [flow-box 16]
                 :controller [controller 14]
                 :view       [view 14]
+                :invoke     [invoke-idle 12]
                 :in-chan    [(pill-box in-chan) 20]
                 :out-chan   [(pill-box out-chan) 20]}
                glow-targets)))
@@ -301,8 +321,8 @@
   [{:t [0.0 3.8]
     :glow [:flow]
     :title "A component is a flow"
-    :text ["Two procs between an in-chan and an out-chan: the controller runs the state machine, the view renders."
-           "Both are found once, when the flow is built; every event then travels the same wires."]}
+    :text ["Three procs between an in-chan and an out-chan: the controller runs the state machine, invoke runs a state's"
+           ":src, the view renders. The counter has no :invoke, so that proc stays idle; every event travels the same wires."]}
    {:t [3.8 7.8]
     :click 4.0
     :packet {:path [[334 230] [420 230] [538 230]] :move [4.3 5.3] :label "[:INCREMENT {}] + {:count 1}" :color EVENT-C}
@@ -316,7 +336,7 @@
     :text [":INCREMENT → (increment ctx {}) → :memory {:count 2}."
            "Nothing is kept: the next event starts again from what the page sends."]}
    {:t [11.6 15.0]
-    :packet {:path [[880 330] [880 398]] :move [11.8 12.6] :label "ctx {:memory {:count 2}}" :color CTX-C}
+    :packet {:path [[660 308] [660 418]] :move [11.8 12.6] :label "ctx {:memory {:count 2}}" :color CTX-C}
     :glow [:view]
     :title "The new ctx goes to the view"
     :text ["One connection inside the flow: the controller's :to-view feeds the view's :from-controller."]}
@@ -353,17 +373,17 @@
       :yours [controller view]
       :controller-sub "basics.counter-controller"
       :controller-code
-      [[210 :inc ["(defn " ["increment" kw-c] " [ctx _] (update-in ctx [" [":memory" kw-c] " " [":count" kw-c] "] inc))"]]
-       [240 nil ["(def machine"]]
-       [260 nil ["  {" [":id" kw-c] " " [":counter" kw-c] " " [":initial" kw-c] " " [":displayed" kw-c]]]
-       [280 nil ["   " [":states" kw-c] " {" [":displayed" kw-c] " {" [":on" kw-c] " {" [":INIT" kw-c] "      {" [":actions" kw-c] " seed}"]]
-       [300 :machine ["                             " [":INCREMENT" kw-c] " {" [":actions" kw-c] " increment} …}}}})"]]]
+      [[194 :inc ["(defn " ["increment" kw-c] " [ctx _] (update-in ctx [" [":memory" kw-c] " " [":count" kw-c] "] inc))"]]
+       [224 nil ["(def machine"]]
+       [244 nil ["  {" [":id" kw-c] " " [":counter" kw-c] " " [":initial" kw-c] " " [":displayed" kw-c]]]
+       [264 nil ["   " [":states" kw-c] " {" [":displayed" kw-c] " {" [":on" kw-c] " {" [":INIT" kw-c] "      {" [":actions" kw-c] " seed}"]]
+       [284 :machine ["                             " [":INCREMENT" kw-c] " {" [":actions" kw-c] " increment} …}}}})"]]]
       :view-sub "basics.counter"
       :view-code
-      [[478 nil ["(defn " ["counter" kw-c] " [{" [":keys" kw-c] " [component-id memory] " [":as" kw-c] " ctx}]"]]
-       [498 :render ["  [" [":div.card" kw-c] " {" [":id" kw-c] " component-id " [":data-signals" kw-c] " (ds/ctx->data-signals ctx)}"]]
-       [518 :render ["   [" [":p.big" kw-c] " (str (" [":count" kw-c] " memory " ["0" num-c] "))]"]]
-       [538 nil ["   [" [":button" kw-c] " {" ["\"data-on:click\"" str-c] " (post component-id " ["\"increment\"" str-c] ")} " ["\"+\"" str-c] "] …])"]]]
+      [[496 nil ["(defn " ["counter" kw-c] " [{" [":keys" kw-c] " [component-id memory] " [":as" kw-c] " ctx}]"]]
+       [516 :render ["  [" [":div.card" kw-c] " {" [":id" kw-c] " component-id " [":data-signals" kw-c] " (ds/ctx->data-signals ctx)}"]]
+       [536 :render ["   [" [":p.big" kw-c] " (str (" [":count" kw-c] " memory " ["0" num-c] "))]"]]
+       [556 nil ["   [" [":button" kw-c] " {" ["\"data-on:click\"" str-c] " (post component-id " ["\"increment\"" str-c] ")} " ["\"+\"" str-c] "] …])"]]]
       :glow-targets {:card    [card 12]
                      :signals [signals 12]}
       :left
@@ -407,8 +427,9 @@
 (def card2 {:x 46 :y 186 :w 182 :h 250})
 (def repl2 {:x 998 :y 140 :w 250 :h 300})
 (def flow2 {:x 310 :y 140 :w 656 :h 450})
-(def controller2 {:x 386 :y 166 :w 560 :h 206})
-(def view2 {:x 386 :y 410 :w 560 :h 162})
+(def controller2 {:x 386 :y 166 :w 560 :h 186})
+(def view2 {:x 386 :y 434 :w 560 :h 148})
+(def invoke2 {:x 760 :y 380 :w 186 :h 44})
 (def in-chan2 [640 108])
 (def out-chan2 [310 480])
 (def stream-badge {:x 50 :y 448 :w 132 :h 22})
@@ -436,7 +457,7 @@
     :text ["@post('/ds/nds/live.live-counter/live1/increment') carries the tab's signals and runs in a flow of its own,"
            "built from the same controller and view; increment takes the count from the memory: 1 → 2."]}
    {:t [12.8 16.6]
-    :packets [{:path [[666 374] [666 410]] :move [13.0 13.6] :label "ctx {:count 2}" :color CTX-C}
+    :packets [{:path [[520 354] [520 432]] :move [13.0 13.6] :label "ctx {:count 2}" :color CTX-C}
               {:path [[384 480] [310 480] [190 480]] :move [14.0 15.0] :label "<div#live1> 2" :color HTML-C}]
     :glow [:view :out-chan :card]
     :code [:render]
@@ -456,9 +477,10 @@
     :glow [:controller]
     :code [:inc :machine]
     :title "The same controller code runs"
-    :text ["increment takes the count from the params this time: 2 → 3. Nothing is kept on the server."]}
+    :text ["increment takes the count from the params this time: 2 → 3. Nothing is kept on the server."
+           "The live counter has no :invoke, so the invoke proc stays idle."]}
    {:t [24.8 29.2]
-    :packets [{:path [[666 374] [666 410]] :move [25.0 25.6] :label "ctx {:count 3}" :color CTX-C}
+    :packets [{:path [[520 354] [520 432]] :move [25.0 25.6] :label "ctx {:count 3}" :color CTX-C}
               {:path [[384 480] [310 480] [190 480]] :move [26.0 27.0] :label "<div#live1> 3" :color HTML-C}]
     :glow [:out-chan :card :stream]
     :code [:render]
@@ -545,21 +567,24 @@
               (label "the connection's flow")
               (flip click-t1 (label "this click's own flow") (label "the connection's flow"))))
       (proc-box controller2 "controller" "live.live-counter-controller")
-      (code-block [[250 :inc ["(defn- " ["increment" kw-c] " [ctx {" [":keys" kw-c] " [count]}]"]]
-                   [270 :inc ["  (assoc-in ctx [" [":memory" kw-c] " " [":count" kw-c] "]"]]
-                   [290 :inc ["            (inc (or count (get-in ctx [" [":memory" kw-c] " " [":count" kw-c] "]) " ["0" num-c] "))))"]]
-                   [322 nil ["(def machine"]]
-                   [342 :machine ["  … {" [":INCREMENT" kw-c] " {" [":actions" kw-c] " increment} …})"]]]
+      (code-block [[244 :inc ["(defn- " ["increment" kw-c] " [ctx {" [":keys" kw-c] " [count]}]"]]
+                   [263 :inc ["  (assoc-in ctx [" [":memory" kw-c] " " [":count" kw-c] "]"]]
+                   [282 :inc ["            (inc (or count (get-in ctx [" [":memory" kw-c] " " [":count" kw-c] "]) " ["0" num-c] "))))"]]
+                   [310 nil ["(def machine"]]
+                   [329 :machine ["  … {" [":INCREMENT" kw-c] " {" [":actions" kw-c] " increment} …})"]]]
                   cx 528 13)
       (proc-box view2 "view" "live.live-counter")
-      (code-block [[486 nil ["(defn " ["live-counter" kw-c] " [{" [":keys" kw-c] " [component-id memory] " [":as" kw-c] " ctx}]"]]
-                   [504 :render ["  [" [":div.card" kw-c] " {" [":data-signals" kw-c] " (ds/ctx->data-signals ctx) …}"]]
-                   [522 :render ["   [" [":p.big" kw-c] " (str (" [":count" kw-c] " memory " ["0" num-c] "))]"]]
-                   [540 nil ["   [" [":button" kw-c] " … " ["\"+1\"" str-c] "] …])"]]]
+      (code-block [[508 nil ["(defn " ["live-counter" kw-c] " [{" [":keys" kw-c] " [component-id memory] " [":as" kw-c] " ctx}]"]]
+                   [526 :render ["  [" [":div.card" kw-c] " {" [":data-signals" kw-c] " (ds/ctx->data-signals ctx) …}"]]
+                   [544 :render ["   [" [":p.big" kw-c] " (str (" [":count" kw-c] " memory " ["0" num-c] "))]"]]
+                   [562 nil ["   [" [":button" kw-c] " … " ["\"+1\"" str-c] "] …])"]]]
                   vx 528 13)
       (wire [[640 128] [640 164]])
-      (wire [[666 374] [666 408]])
-      (text 680 396 ":to-view → :from-controller" :font-size 12 :font-family MONO :fill MUTED)
+      (wire [[520 354] [520 430]])
+      (text 534 398 ":to-view → :from-controller" :font-size 12 :font-family MONO :fill MUTED)
+      (invoke-box invoke2 "idle")
+      (wire [[800 354] [800 378]] true)
+      (wire [[906 380] [906 356]] true)
       (wire [[384 480] [368 480]])
       (wire [[254 480] [244 480]])
       (chan-pill in-chan2 "in-chan")
@@ -567,6 +592,7 @@
      {:flow       [flow2 16]
       :controller [controller2 14]
       :view       [view2 14]
+      :invoke     [invoke2 12]
       :in-chan    [(pill-box in-chan2) 20]
       :out-chan   [(pill-box out-chan2) 20]
       :browser    [browser2 16]
@@ -574,7 +600,195 @@
       :repl       [repl2 16]
       :stream     [stream-badge 11]})))
 
-;;; Write both
+;;; ---------------------------------------------------------------------------
+;;; Scene 3 — a connected component whose INIT enters a state with an :invoke:
+;;; the INIT is answered with the spinner, the :src runs in the invoke proc,
+;;; the state it lands in is pushed down the stream. The weather card is a
+;;; simplified example 8 (live.live-weather).
+;;; ---------------------------------------------------------------------------
+
+(def browser3 {:x 32 :y 96 :w 210 :h 496})
+(def card3 {:x 46 :y 140 :w 182 :h 190})
+(def stream-badge3 {:x 50 :y 346 :w 132 :h 22})
+(def flow3 {:x 310 :y 96 :w 938 :h 496})
+(def controller3 {:x 386 :y 116 :w 548 :h 252})
+(def view3 {:x 386 :y 420 :w 548 :h 160})
+(def invoke3 {:x 1044 :y 116 :w 186 :h 252})
+(def in-chan3 [310 200])
+(def out-chan3 [310 500])
+
+(def invoke-steps
+  [{:t [0.0 4.4]
+    :glow [:flow :invoke]
+    :title "A connected component whose INIT invokes"
+    :text ["The weather card's INIT takes it to :loading, a state with an :invoke: its :src fetches the forecast."
+           "A connected component's flow runs with :async? true: every step comes out of it, not only the last."]}
+   {:t [4.4 8.4]
+    :connect 4.6
+    :packet {:path [[228 200] [310 200] [388 200]] :move [4.8 5.8] :label "[:INIT {}]" :color EVENT-C}
+    :glow [:browser :in-chan :stream]
+    :title "The page connects, and INIT goes in"
+    :text ["The page opens its connection on the nds-connect path: an SSE stream, and the component's flow,"
+           "which stays up as long as the stream. The connection's event, INIT, goes in on the in-chan."]}
+   {:t [8.4 12.0]
+    :glow [:controller]
+    :code [:init :invoke]
+    :title "INIT → :loading, a state with an :invoke"
+    :text ["One step: :idle takes INIT to :loading. The step entered a state with an :invoke, so the controller"
+           "sends that :invoke out on :to-invoke, with the ctx; and, with :async? true, the step goes to the view too."]}
+   {:t [12.0 15.6]
+    :packets [{:path [[600 370] [600 418]] :move [12.2 13.0] :label "ctx {:state :loading}" :color CTX-C}
+              {:path [[936 200] [1042 200]] :move [12.2 13.0] :label ":invoke {:src fetch}" :color INVOKE-C}]
+    :invoke-run [13.0 22.4 24.0]
+    :glow [:view :invoke]
+    :code [:spinner]
+    :title "Two messages at once"
+    :text ["The ctx goes to the view, which renders :loading: a spinner. The :invoke goes to the invoke proc,"
+           "which runs (fetch ctx) on its own :io thread: the controller is free for other events meanwhile."]}
+   {:t [15.6 19.6]
+    :packet {:path [[384 500] [310 500] [200 500]] :move [15.8 16.8] :label "<div#w1> spinner" :color HTML-C}
+    :morph 16.8
+    :glow [:out-chan :card :stream]
+    :title "The INIT's answer: the spinner"
+    :text ["The first render answers the INIT, and goes down the stream as it opens: the card shows a spinner"
+           "while the forecast is still on its way."]}
+   {:t [19.6 23.0]
+    :glow [:invoke]
+    :code [:fetch]
+    :title "The :src runs in invoke"
+    :text ["(fetch ctx) asks the forecast service for the memory's :city; only this proc waits for it."
+           "It returns \"sunny, 14°C\", and invoke raises the event: [:on-done \"sunny, 14°C\"] (an ex-info thrown: :on-error)."]}
+   {:t [23.0 26.8]
+    :packet {:path [[1044 300] [938 300]] :move [23.2 24.0] :label "[:on-done …]" :color INVOKE-C}
+    :glow [:controller]
+    :code [:done :show]
+    :title "[:on-done …] goes back to the controller"
+    :text ["In on :from-invoke, it is one more event: :loading's :on-done takes it to :shown, and show puts"
+           "the forecast in the memory. :shown has no :invoke: that was the last step."]}
+   {:t [26.8 31.2]
+    :packets [{:path [[600 370] [600 418]] :move [27.0 27.8] :label "ctx {:state :shown}" :color CTX-C}
+              {:path [[384 500] [310 500] [200 500]] :move [28.6 29.6] :label "<div#w1> sunny, 14°C" :color HTML-C}]
+    :morph 29.6
+    :glow [:view :out-chan :card :stream]
+    :code [:forecast]
+    :title "The landed state, pushed down the stream"
+    :text ["Nobody is waiting for this render: it is pushed down the page's open SSE stream,"
+           "and the spinner becomes the forecast. No click, no request."]}
+   {:t [31.2 35.6]
+    :glow [:browser :controller :invoke :view]
+    :title "One event, two renders"
+    :text ["The INIT was answered at once with the spinner; the :src ran in its own proc, off the controller;"
+           "the state it landed in came down the stream. You wrote the machine, its :src and the view."]}])
+
+(defn during
+  "`content`, shown from t0 to t1 (no fade)."
+  [t0 t1 content]
+  (str "<g opacity=\"0\">" (anim-opacity [[t0 0] [(+ t0 0.01) 1] [t1 1] [(+ t1 0.01) 0]]) content "</g>"))
+
+(defn spinner
+  "A turning arc at (cx, cy)."
+  [cx cy r]
+  (str "<circle cx=\"" cx "\" cy=\"" cy "\" r=\"" r "\" fill=\"none\" stroke=\"#eee8ea\" stroke-width=\"4\"/>"
+       "<g transform=\"translate(" cx " " cy ")\"><path d=\"M " r " 0 A " r " " r " 0 0 1 0 " r "\" fill=\"none\" stroke=\"" PINK
+       "\" stroke-width=\"4\" stroke-linecap=\"round\">"
+       "<animateTransform attributeName=\"transform\" type=\"rotate\" from=\"0\" to=\"360\" dur=\"1s\" repeatCount=\"indefinite\"/>"
+       "</path></g>"))
+
+(defn invoke-scene []
+  (let [connect-t (some :connect *steps*)
+        [morph1 morph2] (keep :morph *steps*)
+        [arrive done gone] (some :invoke-run *steps*)
+        cx (+ (:x controller3) 22)
+        vx (+ (:x view3) 22)
+        ix (+ (:x invoke3) 18)
+        icx (+ (:x invoke3) (/ (:w invoke3) 2))
+        note (fn [y s] (text 50 y s :font-size 12 :fill MUTED))]
+    (page
+     {:title "taia.ds — a connected component whose INIT invokes"
+      :subtitle "the INIT is answered with the spinner; the :src runs in the invoke proc; the state it lands in comes down the stream"
+      :generated "A connected component's INIT entering a state with an :invoke"}
+     (str
+      ;; ---- the browser (left)
+      (rect browser3 :rx 16 :fill "#ffffff" :stroke BOX-BORDER :stroke-width 1.5)
+      (text 50 122 "BROWSER" :font-size 13 :font-weight 600 :fill MUTED :letter-spacing "0.08em")
+      (rect card3 :rx 12 :fill "#ffffff" :stroke "#eee8ea" :stroke-width 1.5)
+      (text 62 172 "Weather" :font-size 18 :font-weight 600 :fill TEXT)
+      (text 212 172 "#w1" :font-size 11 :font-family MONO :fill MUTED :text-anchor "end")
+      (during 0 morph1 (text 62 242 "connecting…" :font-size 14 :fill MUTED))
+      (during morph1 morph2 (str (spinner 137 236 18)
+                                 (text 137 290 "loading…" :font-size 13 :fill MUTED :text-anchor "middle")))
+      (during morph2 *T* (str (text 62 222 "Cluj" :font-size 14 :fill MUTED)
+                              (text 62 262 "sunny, 14°C" :font-size 22 :font-weight 700 :fill TEXT)))
+      (appear connect-t
+              (str (rect stream-badge3 :rx 11 :fill "#f0fdf4" :stroke "#bbf7d0" :stroke-width 1.2)
+                   "<circle cx=\"63\" cy=\"357\" r=\"4.5\" fill=\"" SUCCESS "\">"
+                   (anim-opacity (for [t (range 0 (+ *T* 0.01) 0.5)] [t (if (even? (int (* 2 t))) 1 0.35)])) "</circle>"
+                   (text 73 362 "SSE stream open" :font-size 12 :fill SUCCESS :font-weight 500)))
+      (note 420 "the page connects on the")
+      (note 436 "nds-connect path: an SSE")
+      (note 452 "stream, and a flow that")
+      (note 468 "stays up with it")
+      (note 530 "renders come back down")
+      (note 546 "the stream")
+
+      ;; ---- the flow
+      (rect flow3 :rx 16 :fill "#ffffff" :fill-opacity "0.55" :stroke BOX-BORDER :stroke-width 1.5)
+      (text 326 134 "flow" :font-size 22 :font-weight 600 :fill TEXT)
+      (proc-box controller3 "controller" "weather-controller")
+      (code-block [[192 :fetch ["(defn- " ["fetch" kw-c] " [ctx] (forecast/today (-> ctx " [":memory" kw-c] " " [":city" kw-c] ")))"]]
+                   [210 :show ["(defn- " ["show" kw-c] " [ctx f] (assoc-in ctx [" [":memory" kw-c] " " [":forecast" kw-c] "] f))"]]
+                   [236 nil ["(def machine"]]
+                   [254 nil ["  {" [":initial" kw-c] " " [":idle" kw-c]]]
+                   [272 nil ["   " [":states" kw-c]]]
+                   [290 :init ["   {" [":idle" kw-c] "    {" [":on" kw-c] " {" [":INIT" kw-c] " {" [":target" kw-c] " " [":loading" kw-c] "}}}"]]
+                   [308 :invoke ["    " [":loading" kw-c] " {" [":invoke" kw-c] " {" [":src" kw-c] "     fetch"]]
+                   [326 :done ["                       " [":on-done" kw-c] " {" [":target" kw-c] " " [":shown" kw-c] " " [":actions" kw-c] " show}}}"]]
+                   [344 nil ["    " [":shown" kw-c] "   {}}})"]]]
+                  cx 520 13)
+      (proc-box view3 "view" "weather")
+      (code-block [[494 nil ["(defn " ["weather" kw-c] " [{" [":keys" kw-c] " [state memory] " [":as" kw-c] " ctx}]"]]
+                   [512 nil ["  [" [":div.card" kw-c] " {" [":data-signals" kw-c] " (ds/ctx->data-signals ctx)}"]]
+                   [530 :spinner ["   (if (= state " [":loading" kw-c] ") [" [":p.spinner" kw-c] "]"]]
+                   [548 :forecast ["       [" [":p" kw-c] " (" [":city" kw-c] " memory) " ["\" \"" str-c] " (" [":forecast" kw-c] " memory)])])"]]]
+                  vx 520 13)
+      (proc-box invoke3 "invoke" "")
+      (during 0 arrive (text icx 250 "idle" :font-size 14 :fill MUTED :text-anchor "middle"))
+      (during gone *T* (text icx 250 "idle" :font-size 14 :fill MUTED :text-anchor "middle"))
+      (during arrive gone (code-line ix 200 ["(" ["fetch" kw-c] " ctx)"]))
+      (during arrive done (str (spinner icx 250 20)
+                               (text icx 300 "on an :io thread" :font-size 12 :fill MUTED :text-anchor "middle")))
+      (during done gone (str (code-line ix 250 ["[" [":on-done" kw-c]] {:size 13})
+                             (code-line ix 270 [" " ["\"sunny, 14°C\"" str-c] "]"] {:size 13})))
+      ;; the connection's flow, noted under invoke
+      (text 1050 432 "the connection's flow:" :font-size 12 :font-family MONO :fill ACCENT-TEXT)
+      (text 1050 454 "started when the page" :font-size 12 :fill MUTED)
+      (text 1050 470 "connected, :async? true;" :font-size 12 :fill MUTED)
+      (text 1050 486 "every step comes out" :font-size 12 :fill MUTED)
+
+      ;; ---- the wires
+      (wire [[242 200] [252 200]])
+      (wire [[366 200] [384 200]])
+      (wire [[600 370] [600 416]])
+      (text 614 398 ":to-view → :from-controller" :font-size 12 :font-family MONO :fill MUTED)
+      (wire [[936 200] [1040 200]])
+      (text 989 190 ":to-invoke" :font-size 11 :font-family MONO :fill MUTED :text-anchor "middle")
+      (wire [[1044 300] [938 300]])
+      (text 989 320 ":from-invoke" :font-size 11 :font-family MONO :fill MUTED :text-anchor "middle")
+      (wire [[384 500] [368 500]])
+      (wire [[254 500] [244 500]])
+      (chan-pill in-chan3 "in-chan")
+      (chan-pill out-chan3 "out-chan"))
+     {:flow       [flow3 16]
+      :controller [controller3 14]
+      :view       [view3 14]
+      :invoke     [invoke3 14]
+      :in-chan    [(pill-box in-chan3) 20]
+      :out-chan   [(pill-box out-chan3) 20]
+      :browser    [browser3 16]
+      :card       [card3 12]
+      :stream     [stream-badge3 11]})))
+
+;;; Write all three
 
 (defn write! [file T steps scene]
   (binding [*T* T *steps* steps]
@@ -583,3 +797,4 @@
 
 (write! "docs/img/component-flow.svg" 28.6 (vec (cons counter-opening (shift-steps 4.6 counter-steps))) counter-scene)
 (write! "docs/img/repl-event-flow.svg" 33.8 live-steps live-scene)
+(write! "docs/img/connected-invoke-flow.svg" 35.6 invoke-steps invoke-scene)
