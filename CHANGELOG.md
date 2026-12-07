@@ -1,8 +1,6 @@
 # Changelog
 
-## 0.6.1
-
-Unreleased.
+## 0.6.1 — 2026-12-07
 
 ### Upgrading from 0.6.0
 

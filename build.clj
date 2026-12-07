@@ -26,7 +26,7 @@
 (def version
   "The version `jar`, `install` and `deploy` build: the last release until
    the next one bumps it."
-  "0.6.0")
+  "0.6.1")
 
 (defn- version-of [opts] (or (some-> (:version opts) str) version))
 
