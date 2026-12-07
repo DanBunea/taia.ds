@@ -4,11 +4,13 @@
 
    The event runs through a component flow of its own
    (`process-component-event`: request → message → the process-event use
-   case); the response
+   case); its `[:broadcast …]` effects go to the streams connected under its
+   component-id (`broadcast-effects!`); the response
    shaping (`render-response`, `error-response`) lives in
    `taia.ds.datastar.adapters.handlers.response`. This namespace only owns the
    Ring handler entrypoint."
   (:require
+   [taia.ds.datastar.adapters.handlers.connected-component-handler :as cch]
    [taia.ds.datastar.adapters.handlers.observer :as observer]
    [taia.ds.datastar.adapters.handlers.discovery :as discovery]
    [taia.ds.datastar.adapters.handlers.request :as request]
@@ -91,9 +93,32 @@
        :html))
  := [:div "done" {:n 3}])
 
+(defn- broadcast-effects!
+  "A one-shot event's `[:broadcast hiccup opts]` effects go to every stream
+   open under its component-id (`cch/broadcast!`): the clicking user's answer
+   is the response, everyone else who has the component-id open gets the
+   broadcast. Returns `result`."
+  [component-id {:keys [html] :as result}]
+  (when (response/component-responses? html)
+    (cch/broadcast! component-id html))
+  result)
+
+(tests
+ "broadcast-effects!: an effects list is handed to cch/broadcast! under the
+  component-id; the result passes through"
+ (with-redefs [cch/broadcast! (spy/spy)]
+   (broadcast-effects! "c1" {:html [[:broadcast [:div#n "3"] {}]]}) := {:html [[:broadcast [:div#n "3"] {}]]}
+   (spy/called-once-with? cch/broadcast! "c1" [[:broadcast [:div#n "3"] {}]]) := true)
+
+ "broadcast-effects!: plain hiccup has no effects to broadcast"
+ (with-redefs [cch/broadcast! (spy/spy)]
+   (broadcast-effects! "c1" {:html [:div "x"]}) := {:html [:div "x"]}
+   (spy/not-called? cch/broadcast!) := true))
+
 (defn- default-component-handler
   "Default handler for component events.
-   Discovers component, processes event through state machine,
+   Discovers component, processes event through state machine, broadcasts its
+   `[:broadcast …]` effects to the component-id's connected streams,
    renders component, and returns an HTTP response. Timed as a :nds
    observation (`taia.ds.datastar.adapters.handlers.observer`); the 400 below is its
    :error outcome."
@@ -102,7 +127,8 @@
    :nds component-name controller-name event-name
    (fn []
      (try
-       (-> (process-component-event req component-name component-id event-name controller-name)
+       (-> (broadcast-effects! component-id
+                               (process-component-event req component-name component-id event-name controller-name))
            (assoc :request req)
            render-response)
        (catch Exception e
@@ -292,3 +318,54 @@
      (default-handler {:path-params {:component "counter" :component-id "c1" :controller "counter-ctrl" :event "INCREMENT"}} respond raise)
      (spy/called-once-with? raise broken) := true
      (spy/not-called? respond) := true)))
+
+;; A one-shot event's [:broadcast …] reaches every user connected under its
+;; component-id: registered streams with real write queues, only the SSE
+;; writes (send-effect!), discovery and the one-shot response stubbed.
+(tests
+ (def ^:private bc-machine
+   {:id :bc :initial :idle
+    :states {:idle {:on {:BUMP {:target :bumped}}}
+             :bumped {}}})
+ (def ^:private bc-render
+   (fn [_ctx]
+     [[:patch [:span#mine "clicked"] {}]
+      [:broadcast [:div#count "3"] {:d*/selector "#count"}]
+      [:broadcast-elements [:div#legacy "x"] {}]
+      [:broadcast-hide-loading "chat-1"]]))
+ (def ^:private !bc-writes (atom []))
+ (defn- await-writes
+   "Polls until `n` writes have reached the fake streams (or 2 s)."
+   [n]
+   (loop [i 0]
+     (when (and (< (count @!bc-writes) n) (< i 400))
+       (Thread/sleep 5)
+       (recur (inc i)))))
+
+ "a /ds/nds/ event whose render has [:broadcast …] delivers it to every user
+  connected under that component-id (the clicker too); users of another id get
+  nothing; the clicker's response carries its :patch. Only :broadcast is a
+  broadcast: the legacy :broadcast-elements / :broadcast-hide-loading are not
+  effects of this library and reach no stream"
+ (reset! !bc-writes [])
+ (with-redefs [cch/send-heartbeat!           (constantly nil)
+               discovery/discover-component  (fn [_ _] {:machine #'bc-machine :component-fn #'bc-render})
+               response/send-effect!         (fn [sse-gen effect] (swap! !bc-writes conj [sse-gen effect]))
+               response/send-responses       (spy/spy (constantly ::one-shot-sse))]
+   (cch/register-connection! :bc "count-1" ::sse-u1 {:user/id "u1"})
+   (cch/register-connection! :bc "count-1" ::sse-u2 {:user/id "u2"})
+   (cch/register-connection! :bc "count-2" ::sse-u3 {:user/id "u3"})
+   (default-handler {:path-params {:component "bc" :component-id "count-1" :event "bump"}
+                     :params      {:logged-user {:user/id "u1"}}})
+   := ::one-shot-sse
+   (await-writes 2)
+   (Thread/sleep 50)
+   (set @!bc-writes)
+   := #{[::sse-u1 [:patch [:div#count "3"] {:d*/selector "#count"}]]
+        [::sse-u2 [:patch [:div#count "3"] {:d*/selector "#count"}]]}
+   (count @!bc-writes) := 2
+   (-> response/send-responses spy/first-call second first) := [:patch [:span#mine "clicked"] {}]
+   (cch/unregister-connection! :bc "count-1" ::sse-u1 {:user/id "u1"})
+   (cch/unregister-connection! :bc "count-1" ::sse-u2 {:user/id "u2"})
+   (cch/unregister-connection! :bc "count-2" ::sse-u3 {:user/id "u3"}))
+ (cch/connections) := {})

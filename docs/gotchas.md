@@ -146,6 +146,21 @@ user's write queue overflowed and the rest of the burst was dropped. Since 0.4.1
 1024 writes and a full one closes the stream, so a client with `data-on:ds-reconnect` reconnects
 and re-renders; one without that marker is left with a closed stream until a reload.
 
+Since 0.6.1 a full queue closes **all** of that user's streams, on every component-id, and the
+trace says how many (`:streams-closed`). The queue is per user, not per stream: one stream stuck
+in a socket write holds back the writes of the user's other streams, so they lost writes too.
+Every connection a user's page keeps open needs its own `data-on:ds-reconnect` marker, or the
+overflow of one leaves the others dead as well.
+
+## A one-shot `:broadcast` reaches the sender's stream too
+
+Since 0.6.1 a `[:broadcast …]` in a one-shot render goes to every stream connected under the
+event's component-id, the clicking user's own open stream included. It is not part of the
+response to the click. If the click answers with a `:patch` of the same element, the clicking tab
+gets it twice (the response and its stream); render the same markup in both, or leave the
+`:patch` out and let the broadcast update the clicker as well. With nobody connected under that
+id, the broadcast goes nowhere.
+
 ## Multipart, gzip and proxies
 
 Jetty 12's GzipHandler excludes `text/event-stream` by default (not a suspect). Proxies may buffer

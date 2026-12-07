@@ -88,8 +88,12 @@ Option keys and values written as `:d*/…` keywords are resolved against
 `:d*/pm-inner`, …). An effects list is answered as a one-shot SSE response with one event per
 effect; a list with no patch at all is answered with an empty body.
 
-`:broadcast` is **not** a render effect — the one-shot path ignores it. It belongs to
-[`send-ui!`](connected-components.md).
+`[:broadcast hiccup opts]` in a one-shot render (since 0.6.1) is sent as a patch to every stream
+connected under the event's component-id, on each user's write queue: a click updates everyone who
+has that component-id open, its sender's open stream included. It is not part of the clicker's own
+response, so pair it with a `:patch` if the clicked element needs one. With no stream open under the
+id it goes nowhere. A connected component's own renders (its connect's INIT, a `send-event!`) do
+not broadcast; [`send-ui!`](connected-components.md#pushing) does.
 
 ## Loading states
 
