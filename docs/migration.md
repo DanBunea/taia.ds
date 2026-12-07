@@ -17,7 +17,8 @@ moved under `taia.ds.*`.
 | search path `"ds.adapters.components"` | gone: the library has no components of its own, so the default is `[]` and the application lists only its own prefixes |
 | vendored `/js/datastar.js`, `/js/sse-reconnect.js` | classpath `datastar/js/…`, served via `wrap-resource "datastar"` |
 
-Behaviour is unchanged. Two additions: `ctx->data-signals` and `html-response` are on the
+Behaviour is unchanged, except as listed under
+[Behaviour that differs](#behaviour-that-differs-from-the-in-app-copy) below. Two additions: `ctx->data-signals` and `html-response` are on the
 interface, so component code no longer needs the `adapters.handlers.*` namespaces.
 
 Mechanical rewrite:
@@ -31,6 +32,21 @@ perl -pi -e 's/(?<![\w.\-])ds\.(interface|adapters|domain)\b/taia.ds.datastar.$1
 ```
 
 Then update the search-path configuration and remove the vendored JS files.
+
+### Behaviour that differs from the in-app copy
+
+Since 0.6.1 the library has the write-queue fixes the in-app copy received after the extraction,
+so a write-queue overflow behaves as it did in the app: a full queue closes **all** of that user's
+streams, not only the one that overflowed, and reconnects get a fresh queue. Nothing to change for
+that, beyond keeping a `data-on:ds-reconnect` marker on every connection the page opens.
+
+One thing behaves differently: **a one-shot render's `[:broadcast …]` is delivered.** The in-app
+copy (like taia.ds before 0.6.1) dropped it on `/ds/nds/…`. Now it goes to every stream connected
+under the event's component-id, the sender's own stream included
+([Gotchas](gotchas.md#a-one-shot-broadcast-reaches-the-senders-stream-too)). Look for
+`[:broadcast` in your components' render fns: one that was silently dropped now reaches users.
+The old effects `:broadcast-elements!`, `:broadcast-loading` and `:broadcast-hide-loading` do not
+exist; render a `:patch` (one user) or a `:broadcast` (everyone under the id) instead.
 
 ## Coming from an app on Datastar RC8
 

@@ -1,5 +1,44 @@
 # Changelog
 
+## 0.6.1
+
+Unreleased.
+
+### Upgrading from 0.6.0
+
+- **A full write queue now closes all of that user's streams**, not only the one whose write
+  overflowed. Give every connection a page keeps open its own `data-on:ds-reconnect` marker, or the
+  others stay closed until a reload.
+- **A one-shot render's `[:broadcast …]` is now delivered** to every stream connected under the
+  event's component-id, the sender's included. Before, the one-shot path dropped it. A render that
+  returned one by mistake now reaches users.
+
+### Changes
+
+- Fix: a full per-user write queue retires the queue and closes every stream of that user. The
+  queue is shared by all the user's streams, so when it fills (its consumer is stuck in a write on a
+  half-dead socket) all of them have lost writes, not just the one that overflowed; before, the
+  others stayed open and out of step with the server. Now the queue is closed and emptied (the
+  writes it held never run), each of the user's registered streams is unregistered, its flow
+  stopped, and closed, and `::user-write-queue-full` carries `:streams-closed`. A stream that
+  registers meanwhile (a reconnect) gets a fresh queue, never the full one; a racing second
+  overflow on the same queue does nothing.
+- Fix: a stale stream is closed on a virtual thread of its own, never on the caller's. Closing
+  takes the stream's lock, which a write blocked on a half-dead socket holds until the socket times
+  out, and the caller can be a flow's drain, the ui-loop or the heartbeat, which serve every user.
+- Fix: a write is queued only for the stream registered under its (component-id, user), and checks
+  that again when it runs: a write for a stream that closed, was replaced or overflowed meanwhile
+  is not written.
+- Fix: a user's queue no longer outlives their last stream when an overflow had already removed
+  it, and a consumer thread that starts after its queue was dropped no longer leaves an entry
+  without a queue (which made every later write for that user a no-op).
+- Fix: `[:broadcast hiccup opts]` in a one-shot (`/ds/nds/…`) render is sent to the streams
+  connected under its component-id (`broadcast!` in the connected-component handler). It used to
+  be dropped, while the docs pointed to a `broadcast-to-connections` that no longer existed.
+- Docs: [Connected components](docs/connected-components.md#the-reconnect-watchdog),
+  [Components](docs/components.md), [Gotchas](docs/gotchas.md) and
+  [Migrating](docs/migration.md#behaviour-that-differs-from-the-in-app-copy) describe both.
+
 ## 0.6.0 — 2026-12-04
 
 Invokes run off the controller, in a proc of their own, and a connected component renders every

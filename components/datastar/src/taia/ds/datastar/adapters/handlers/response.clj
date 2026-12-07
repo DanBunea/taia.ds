@@ -86,8 +86,9 @@
 (defn send-responses
   "Sends all [:patch ...], [:patch-signals ...], and [:execute-script ...] effects
    from `effects` as a one-shot SSE response. Multiple events are emitted before
-   the SSE connection is closed. Other effects (e.g. :broadcast-elements!) are
-   ignored here — they are handled separately by broadcast-to-connections."
+   the SSE connection is closed. Other effects are not answered here: a
+   :broadcast is sent to the component-id's connected streams by the default
+   handler (connected-component-handler/broadcast!); anything else is ignored."
   [req effects]
   (let [patch-effects (filter #(#{:patch :patch-signals :execute-script} (first %)) effects)]
     (->sse-response req
@@ -120,8 +121,8 @@
    := {::r 1})
 
  "send-responses: once the stream opens, only the :patch / :patch-signals /
-  :execute-script effects are sent, in order (the rest are broadcast
-  elsewhere), and the stream is closed"
+  :execute-script effects are sent, in order (a :broadcast goes elsewhere,
+  anything else nowhere), and the stream is closed"
  (with-redefs [->sse-response (spy/spy (constantly ::sse-response))
                send-effect!   (spy/spy)
                d*/close-sse!  (spy/spy)]

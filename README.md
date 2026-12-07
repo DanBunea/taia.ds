@@ -203,8 +203,9 @@ The [examples](docs/examples/README.md) go from a counter to TodoMVC.
 
 Effect vocabulary a render fn may return instead of plain hiccup: `[[:patch hiccup opts] …]`,
 `[:patch-signals map opts]`, `[:execute-script js opts]`; `opts` keys/values may be `:d*/…` keywords
-(resolved against `starfederation.datastar.clojure.api`). `send-ui!` additionally accepts
-`[:broadcast hiccup opts]` to reach every user connected under a component-id.
+(resolved against `starfederation.datastar.clojure.api`). A one-shot (`/ds/nds/…`) render and
+`send-ui!` also accept `[:broadcast hiccup opts]`, sent to every user connected under the
+component-id.
 
 ## Development
 

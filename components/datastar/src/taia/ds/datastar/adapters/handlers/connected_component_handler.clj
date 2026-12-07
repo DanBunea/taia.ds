@@ -27,7 +27,7 @@
    [starfederation.datastar.clojure.api.sse :as sse]
    [dev.onionpancakes.chassis.compiler :as hc]
    [dev.onionpancakes.chassis.core :as h]
-   [clojure.core.async :refer [chan close! <!! put! offer!]]
+   [clojure.core.async :refer [chan close! <!! put! offer! poll!]]
    [hyperfiddle.rcf :refer [tests]]
    [spy.core :as spy]))
 
@@ -73,7 +73,10 @@
 ;;; Per-user write channels
 ;; Each user gets a dedicated channel + virtual thread for SSE writes.
 ;; This ensures: (1) writes to different users never block each other,
-;; (2) writes to the same user are ordered, (3) slow clients only stall themselves.
+;; (2) writes to the same user are ordered, (3) slow clients only stall
+;; themselves. The queue is per USER, shared by all that user's streams (every
+;; component-id they have open): one stream stuck in a socket write holds back
+;; the writes of every other stream of that user.
 ;; {user-id {:chan channel :thread Thread}}
 (def !user-chans (atom {}))
 
@@ -81,12 +84,15 @@
   "How many writes may wait for one user. One burst of pushes — a streamed
    answer patches once per token, a list row's render several times — reaches
    100+ writes in a few ms. A healthy client drains such a burst in
-   milliseconds; only a dead one fills this."
+   milliseconds; a full queue means the user's consumer is behind, usually
+   blocked in a write on a half-dead socket (the stream's lock is held for the
+   whole write, up to the server's idle timeout)."
   1024)
 
 (defn- start-user-consumer!
   "Starts a virtual thread that drains a per-user write channel.
-   Each message is a (fn [] ...) thunk that performs blocking SSE I/O."
+   Each message is a (fn [] ...) thunk that performs blocking SSE I/O.
+   Stops when the channel is closed and drained."
   [user-id ch]
   (Thread/startVirtualThread
    (fn []
@@ -122,29 +128,84 @@
       (let [ch (chan user-write-buffer)
             updated (swap! !user-chans
                            (fn [m]
-                             (if (contains? m user-id)
+                             (if (get-in m [user-id :chan])
                                m
                                (assoc m user-id {:chan ch}))))
             winner (get-in updated [user-id :chan])]
         (if (identical? winner ch)
           (let [t (start-user-consumer! user-id ch)]
-            (swap! !user-chans assoc-in [user-id :thread] t)
+            ;; only onto THIS chan's entry: it may already have been dropped
+            ;; (an overflow) or replaced meanwhile
+            (swap! !user-chans (fn [m]
+                                 (if (identical? (get-in m [user-id :chan]) ch)
+                                   (assoc-in m [user-id :thread] t)
+                                   m)))
             ch)
           (do (close! ch)
               winner)))))
 
+(defn- drop-user-chan!
+  "Removes the user's entry if its channel is still `ch`, then closes `ch` and
+   discards what it still holds: its consumer finishes the write it is in (if
+   any) and stops, and the thunks it held never run. Returns true when `ch`
+   was the user's channel."
+  [user-id ch]
+  (let [[old _new] (swap-vals! !user-chans
+                               (fn [m]
+                                 (if (identical? (get-in m [user-id :chan]) ch)
+                                   (dissoc m user-id)
+                                   m)))]
+    (when (identical? (get-in old [user-id :chan]) ch)
+      (close! ch)
+      (while (some? (poll! ch)))
+      true)))
+
 (defn- destroy-user-chan!
-  "Closes and removes the channel for a user-id."
+  "Closes, empties and removes the channel for a user-id."
   [user-id]
-  (when-let [{:keys [chan]} (get @!user-chans user-id)]
-    (close! chan)
-    (swap! !user-chans dissoc user-id)))
+  (when-let [ch (get-in @!user-chans [user-id :chan])]
+    (drop-user-chan! user-id ch)))
 
 (defn- user-has-connections?
   "Returns true if the user has at least one SSE connection across any component-id."
   [user-id connections-map]
   (some (fn [[_cid user-map]] (contains? user-map user-id))
         connections-map))
+
+(defn- user-streams
+  "The user's registered streams, [[component-id sse-gen] …]."
+  [user-id connections-map]
+  (for [[cid user-map] connections-map
+        :let [sse-gen (get-in user-map [user-id :sse-gen])]
+        :when sse-gen]
+    [cid sse-gen]))
+
+(defn- current-stream?
+  "Is sse-gen still the registered stream for (component-id, user-id)? A
+   stream leaves the registry on close, on a failed write and when its user's
+   queue overflowed; a reconnect replaces it."
+  [component-id user-id sse-gen]
+  (identical? (sse-gen-of component-id user-id) sse-gen))
+
+(tests
+ "user-streams: every stream the user has registered, one per component-id"
+ (set (user-streams "user-a" {"cid-1" {"user-a" {:sse-gen ::sse-1} "user-b" {:sse-gen ::sse-b}}
+                              "cid-2" {"user-a" {:sse-gen ::sse-2}}
+                              "cid-3" {"user-b" {:sse-gen ::sse-b3}}}))
+ := #{["cid-1" ::sse-1] ["cid-2" ::sse-2]}
+
+ "user-streams: none registered → empty"
+ (user-streams "user-a" {"cid-1" {"user-b" {:sse-gen ::sse-b}}}) := []
+
+ "current-stream?: true while sse-gen is the registered stream"
+ (reset! !connections {"cid-1" {"user-a" {:sse-gen ::sse-1 :flow nil}}})
+ (current-stream? "cid-1" "user-a" ::sse-1) := true
+
+ "current-stream?: false for a stream a reconnect replaced, or none registered"
+ (reset! !connections {"cid-1" {"user-a" {:sse-gen ::sse-new :flow nil}}})
+ (current-stream? "cid-1" "user-a" ::sse-old) := false
+ (current-stream? "cid-2" "user-a" ::sse-new) := false
+ (reset! !connections {}))
 
 (tests
  "ensure-user-chan!: the first call creates the user's channel and starts its
@@ -169,12 +230,55 @@
    (identical? (ensure-user-chan! "user-a") (ensure-user-chan! "user-b")) := false)
  (reset! !user-chans {})
 
+ "ensure-user-chan!: an entry without a channel (a consumer thread recorded
+  after its channel was dropped) gets a new channel, not nil"
+ (reset! !user-chans {"user-a" {:thread ::late-thread}})
+ (with-redefs [start-user-consumer! (spy/spy (constantly ::consumer-thread))]
+   (def ^:private recreated-ch (ensure-user-chan! "user-a"))
+   (some? recreated-ch) := true
+   @!user-chans := {"user-a" {:chan recreated-ch :thread ::consumer-thread}})
+ (reset! !user-chans {})
+
+ "ensure-user-chan!: the consumer thread is recorded only on its own channel's
+  entry — a channel that replaced it meanwhile keeps its entry as it is"
+ (reset! !user-chans {})
+ (with-redefs [start-user-consumer! (fn [user-id _ch]
+                                      (reset! !user-chans {user-id {:chan ::newer-ch}})
+                                      ::consumer-thread)]
+   (ensure-user-chan! "user-a"))
+ @!user-chans := {"user-a" {:chan ::newer-ch}}
+ (reset! !user-chans {})
+
  "destroy-user-chan!: closes the user's channel and forgets it"
  (def ^:private doomed-ch (chan 1))
  (reset! !user-chans {"user-a" {:chan doomed-ch} "user-b" {:chan ::other-ch}})
  (destroy-user-chan! "user-a")
  @!user-chans := {"user-b" {:chan ::other-ch}}
  (<!! doomed-ch) := nil
+
+ "destroy-user-chan!: the writes still waiting in the channel are discarded"
+ (def ^:private loaded-ch (chan 2))
+ (put! loaded-ch ::waiting-write)
+ (reset! !user-chans {"user-a" {:chan loaded-ch}})
+ (destroy-user-chan! "user-a") := true
+ (poll! loaded-ch) := nil
+
+ "drop-user-chan!: the user's channel is still `ch` → removed, closed and
+  emptied; true"
+ (def ^:private dropped-ch (chan 2))
+ (put! dropped-ch ::waiting-write)
+ (reset! !user-chans {"user-a" {:chan dropped-ch} "user-b" {:chan ::other-ch}})
+ (drop-user-chan! "user-a" dropped-ch) := true
+ @!user-chans := {"user-b" {:chan ::other-ch}}
+ (poll! dropped-ch) := nil
+ (offer! dropped-ch ::later-write) := false
+
+ "drop-user-chan!: the user has another channel by now → nothing changes; nil"
+ (def ^:private replaced-ch (chan 1))
+ (reset! !user-chans {"user-a" {:chan ::fresh-ch}})
+ (drop-user-chan! "user-a" replaced-ch) := nil
+ @!user-chans := {"user-a" {:chan ::fresh-ch}}
+ (offer! replaced-ch ::write) := true
 
  "destroy-user-chan!: no channel for the user → a no-op"
  (reset! !user-chans {"user-b" {:chan ::other-ch}})
@@ -231,43 +335,90 @@
    (spy/not-called? stop-flow-of!) := true)
  (reset! !connections {}))
 
-(defn- close-stale-stream!
-  "A stream that lost a write is out of step with the server: removes its
-   registry entry (if still current, stopping its flow) and closes it, so the
-   client sees its fetch end and reconnects instead of sitting on an open,
-   silent stream. The close happens even when a newer stream already took the
-   entry over — that stream lost the write either way; the identity guard
-   keeps the newer entry. A close that throws (socket already gone) is
-   swallowed: the entry is removed regardless."
-  [component-id user-id sse-gen]
-  (remove-connection-if-current! component-id user-id sse-gen)
+(defn- start-virtual!
+  "Runs f on a virtual thread of its own. A seam: the tests run f inline."
+  [f]
+  (Thread/startVirtualThread f))
+
+(defn- close-quietly!
+  "Closes sse-gen. A close that throws (the socket is already gone) is traced
+   as `failed-event`, never thrown."
+  [failed-event component-id user-id sse-gen]
   (try
     (d*/close-sse! sse-gen)
+    nil
     (catch Throwable e
-      (log/trace ::stale-stream-close-failed
+      (log/trace failed-event
                  [:component-id component-id :user-id user-id :error (.getMessage e)]
                  nil))))
 
 (tests
- "close-stale-stream!: the entry is removed (identity-guarded) and the stream closed"
- (with-redefs [remove-connection-if-current! (spy/spy (constantly true))
-               d*/close-sse!                 (spy/spy)]
-   (close-stale-stream! "cid-1" "u1" ::sse-1)
-   (spy/called-once-with? remove-connection-if-current! "cid-1" "u1" ::sse-1) := true
+ "close-quietly!: closes the stream"
+ (with-redefs [d*/close-sse! (spy/spy)]
+   (close-quietly! ::close-failed "cid-1" "u1" ::sse-1) := nil
    (spy/called-once-with? d*/close-sse! ::sse-1) := true)
 
- "close-stale-stream!: an entry that is no longer current → the stale stream is
-  still closed"
- (with-redefs [remove-connection-if-current! (spy/spy (constantly false))
-               d*/close-sse!                 (spy/spy)]
-   (close-stale-stream! "cid-1" "u1" ::sse-old)
-   (spy/called-once-with? d*/close-sse! ::sse-old) := true)
+ "close-quietly!: a close that throws is traced, never thrown"
+ (with-redefs [d*/close-sse! (fn [_] (throw (ex-info "Broken pipe" {})))]
+   (close-quietly! ::close-failed "cid-1" "u1" ::sse-1) := nil))
 
- "close-stale-stream!: a close that throws is swallowed, the entry still removed"
+(defn- await-true
+  "Test helper: polls `pred` every 5 ms for up to `ms`; its last value."
+  [pred ms]
+  (let [deadline (+ (System/currentTimeMillis) ms)]
+    (loop []
+      (or (pred)
+          (if (< (System/currentTimeMillis) deadline)
+            (do (Thread/sleep 5) (recur))
+            (pred))))))
+
+(defn- close-stale-stream!
+  "A stream that lost writes is out of step with the server: removes its
+   registry entry (stopping its flow) and closes it, so the client sees its
+   fetch end and reconnects instead of sitting on an open, silent stream.
+   Identity-guarded: a stream that is no longer registered is left alone — a
+   reconnect that replaced it has already superseded (and closed) it, and a
+   closed one has nothing to close.
+   The close runs on a virtual thread of its own, never the caller's (a flow's
+   drain, the ui-loop, the heartbeat): closing takes the stream's lock, which a
+   write blocked on a half-dead socket holds until the socket times out.
+   Returns true when sse-gen was still registered (and is now being closed)."
+  [component-id user-id sse-gen]
+  (when (remove-connection-if-current! component-id user-id sse-gen)
+    (start-virtual! #(close-quietly! ::stale-stream-close-failed component-id user-id sse-gen))
+    true))
+
+(tests
+ "close-stale-stream!: the entry is removed (identity-guarded) and the stream
+  closed, on a thread of its own; true"
  (with-redefs [remove-connection-if-current! (spy/spy (constantly true))
-               d*/close-sse!                 (spy/spy (fn [_] (throw (ex-info "Broken pipe" {}))))]
-   (close-stale-stream! "cid-1" "u1" ::sse-1) := nil
-   (spy/called-once-with? remove-connection-if-current! "cid-1" "u1" ::sse-1) := true))
+               start-virtual!                (spy/spy (fn [f] (f)))
+               close-quietly!                (spy/spy)]
+   (close-stale-stream! "cid-1" "u1" ::sse-1) := true
+   (spy/called-once-with? remove-connection-if-current! "cid-1" "u1" ::sse-1) := true
+   (spy/called-once? start-virtual!) := true
+   (spy/called-once-with? close-quietly! ::stale-stream-close-failed "cid-1" "u1" ::sse-1) := true)
+
+ "close-stale-stream!: a stream that is no longer registered (replaced, or
+  already closed) is neither unregistered nor closed; nil"
+ (with-redefs [remove-connection-if-current! (spy/spy (constantly false))
+               start-virtual!                (spy/spy (fn [f] (f)))
+               close-quietly!                (spy/spy)]
+   (close-stale-stream! "cid-1" "u1" ::sse-old) := nil
+   (spy/not-called? start-virtual!) := true
+   (spy/not-called? close-quietly!) := true)
+
+ "close-stale-stream!: the close never runs on the caller's thread — it returns
+  while the close is still blocked on the stream's lock"
+ (def ^:private close-gate (promise))
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1 :flow nil}}})
+ (with-redefs [d*/close-sse! (spy/spy (fn [_] @close-gate))]
+   (deref (future (close-stale-stream! "cid-1" "u1" ::sse-1)) 2000 ::blocked) := true
+   (await-true #(spy/called? d*/close-sse!) 2000) := true
+   (realized? close-gate) := false
+   (deliver close-gate :released))
+ @!connections := {"cid-1" {}}
+ (reset! !connections {}))
 
 (def slow-write-threshold-ms
   "A context-less write (heartbeat) slower than this, or one that waited longer
@@ -347,78 +498,155 @@
        (>= 5))
    := true))
 
-(defn- enqueue-write!
-  "Enqueues a write thunk onto a user's channel (`user-write-buffer` deep).
-   If it is full, the write is dropped and sse-gen's stream is closed as stale
-   (`close-stale-stream!`), so the client reconnects and re-renders instead of
-   waiting on a stream that will never get the rest."
-  [component-id user-id sse-gen write-fn]
-  (when-let [ch (get-in @!user-chans [user-id :chan])]
-    (when-not (offer! ch (traced-write component-id user-id write-fn))
-      (log/trace ::user-write-queue-full
-                 [:component-id component-id :user-id user-id]
-                 nil)
-      (close-stale-stream! component-id user-id sse-gen))))
+(defn- report-queue-full!
+  "Emits the `::user-write-queue-full` span: the user's queue overflowed and
+   `streams-closed` of their streams were closed (a defn, not inline, so tests
+   can observe it)."
+  [component-id user-id streams-closed]
+  (log/trace ::user-write-queue-full
+             [:component-id component-id :user-id user-id :streams-closed streams-closed]
+             nil))
+
+(defn- user-queue-overflowed!
+  "`full-ch`, the user's write queue, is full: the user's consumer is behind
+   (blocked in a write), so EVERY stream of that user registered on it has
+   lost writes — not just the one whose write overflowed. Retires the queue
+   (closed and emptied: its consumer stops after the write it is in, and the
+   writes it held never run), then removes and closes all those streams
+   (`close-stale-stream!`: their flows stop, the closes run off-thread) and
+   traces `::user-write-queue-full` with how many it closed. A stream that
+   registered meanwhile (a reconnect) is not one of them: it gets a FRESH
+   queue, never the full one. Only the caller that retires `full-ch` acts; a
+   racing overflow on the same queue is a no-op."
+  [component-id user-id full-ch]
+  (let [behind (vec (user-streams user-id @!connections))]
+    (when (drop-user-chan! user-id full-ch)
+      (let [closed (reduce (fn [n [cid sse-gen]]
+                             (cond-> n (close-stale-stream! cid user-id sse-gen) inc))
+                           0
+                           behind)]
+        (report-queue-full! component-id user-id closed))
+      (when (user-has-connections? user-id @!connections)
+        (ensure-user-chan! user-id))
+      nil)))
 
 (tests
- "enqueue-write!: the write, traced, goes onto the user's channel"
+ "user-queue-overflowed!: the full queue is retired, every stream of that user
+  (under any component-id) is closed as stale, other users' are not; the
+  queue-full event counts the streams it closed"
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1} "u2" {:sse-gen ::sse-2}}
+                       "cid-2" {"u1" {:sse-gen ::sse-1b}}})
+ (with-redefs [drop-user-chan!       (spy/spy (constantly true))
+               close-stale-stream!   (spy/spy (fn [cid _ _] (= "cid-1" cid)))
+               user-has-connections? (constantly false)
+               ensure-user-chan!     (spy/spy)
+               report-queue-full!    (spy/spy)]
+   (user-queue-overflowed! "cid-1" "u1" ::full-ch) := nil
+   (spy/called-once-with? drop-user-chan! "u1" ::full-ch) := true
+   (set (spy/calls close-stale-stream!)) := #{["cid-1" "u1" ::sse-1] ["cid-2" "u1" ::sse-1b]}
+   (spy/calls report-queue-full!) := [["cid-1" "u1" 1]]
+   (spy/not-called? ensure-user-chan!) := true)
+
+ "user-queue-overflowed!: the user still has a stream after it (one that
+  registered meanwhile) → a fresh queue for it"
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1}}})
+ (with-redefs [drop-user-chan!       (spy/spy (constantly true))
+               close-stale-stream!   (spy/spy (constantly true))
+               user-has-connections? (constantly true)
+               ensure-user-chan!     (spy/spy)
+               report-queue-full!    (spy/spy)]
+   (user-queue-overflowed! "cid-1" "u1" ::full-ch)
+   (spy/called-once-with? ensure-user-chan! "u1") := true)
+
+ "user-queue-overflowed!: another overflow already retired that queue →
+  nothing is closed, nothing traced, no queue made"
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1}}})
+ (with-redefs [drop-user-chan!     (spy/spy (constantly nil))
+               close-stale-stream! (spy/spy)
+               ensure-user-chan!   (spy/spy)
+               report-queue-full!  (spy/spy)]
+   (user-queue-overflowed! "cid-1" "u1" ::full-ch) := nil
+   (spy/not-called? close-stale-stream!) := true
+   (spy/not-called? report-queue-full!) := true
+   (spy/not-called? ensure-user-chan!) := true)
+ (reset! !connections {}))
+
+(defn- enqueue-write!
+  "Enqueues a write thunk onto the user's queue (created if missing,
+   `user-write-buffer` deep) — only while sse-gen is the registered stream for
+   (component-id, user-id). The queued thunk checks that again before it runs,
+   so a write for a stream that has since closed, failed, been replaced or
+   overflowed renders nothing. A full queue drops the write and retires the
+   queue with ALL the user's streams (`user-queue-overflowed!`), so every one
+   of them reconnects and re-renders instead of waiting on a stream that will
+   never get the rest. Never blocks the caller."
+  [component-id user-id sse-gen write-fn]
+  (when (current-stream? component-id user-id sse-gen)
+    (let [ch     (ensure-user-chan! user-id)
+          traced (traced-write component-id user-id write-fn)]
+      (when-not (offer! ch (fn []
+                             (when (current-stream? component-id user-id sse-gen)
+                               (traced))))
+        (user-queue-overflowed! component-id user-id ch)))))
+
+(tests
+ "enqueue-write!: the registered stream's write, traced, goes onto the user's
+  queue (ensured)"
  (def ^:private write-thunk (fn [] :written))
  (def ^:private roomy-ch (chan 1))
- (reset! !user-chans {"u1" {:chan roomy-ch}})
- (with-redefs [traced-write        (spy/spy (constantly ::traced-write))
-               close-stale-stream! (spy/spy)]
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1 :flow nil}}})
+ (with-redefs [ensure-user-chan!      (spy/spy (constantly roomy-ch))
+               traced-write           (spy/spy (constantly (fn [] ::traced-written)))
+               user-queue-overflowed! (spy/spy)]
    (enqueue-write! "cid-1" "u1" ::sse-1 write-thunk) := nil
+   (spy/called-once-with? ensure-user-chan! "u1") := true
    (spy/called-once-with? traced-write "cid-1" "u1" write-thunk) := true
-   (spy/not-called? close-stale-stream!) := true)
- (clojure.core.async/poll! roomy-ch) := ::traced-write
- (reset! !user-chans {})
+   (spy/not-called? user-queue-overflowed!) := true)
+ ((poll! roomy-ch)) := ::traced-written
 
- "enqueue-write!: the user's channel is full → the write is dropped, and
-  sse-gen's connection removed and its stream closed as stale"
+ "enqueue-write!: the queued write checks the registry when it runs — the
+  stream closed meanwhile → nothing is written"
+ (def ^:private late-traced (spy/spy))
+ (def ^:private late-ch (chan 1))
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1 :flow nil}}})
+ (with-redefs [ensure-user-chan! (constantly late-ch)
+               traced-write      (constantly late-traced)]
+   (enqueue-write! "cid-1" "u1" ::sse-1 write-thunk))
+ (reset! !connections {})
+ ((poll! late-ch)) := nil
+ (spy/not-called? late-traced) := true
+
+ "enqueue-write!: sse-gen is not the registered stream (replaced, closed) →
+  nothing is queued, no queue is made"
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-new :flow nil}}})
+ (with-redefs [ensure-user-chan! (spy/spy)
+               traced-write      (spy/spy)]
+   (enqueue-write! "cid-1" "u1" ::sse-old write-thunk) := nil
+   (spy/not-called? ensure-user-chan!) := true
+   (spy/not-called? traced-write) := true)
+
+ "enqueue-write!: the user's queue is full → the write is dropped and the
+  queue overflows (user-queue-overflowed! with that queue)"
  (def ^:private full-ch (chan 1))
  (put! full-ch ::earlier-write)
- (reset! !user-chans {"u1" {:chan full-ch}})
  (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1 :flow nil}}})
- (with-redefs [traced-write  (spy/spy (constantly ::traced-write))
-               d*/close-sse! (spy/spy)]
-   (enqueue-write! "cid-1" "u1" ::sse-1 (fn [] :written))
-   @!connections := {"cid-1" {}}
-   (spy/calls d*/close-sse!) := [[::sse-1]])
- (<!! full-ch) := ::earlier-write
- (clojure.core.async/poll! full-ch) := nil
- (reset! !user-chans {})
- (reset! !connections {})
+ (with-redefs [ensure-user-chan!      (constantly full-ch)
+               user-queue-overflowed! (spy/spy)]
+   (enqueue-write! "cid-1" "u1" ::sse-1 write-thunk)
+   (spy/called-once-with? user-queue-overflowed! "cid-1" "u1" full-ch) := true)
+ (poll! full-ch) := ::earlier-write
+ (poll! full-ch) := nil
 
- "enqueue-write!: a burst of 300 writes fits a user-write-buffer channel with no
+ "enqueue-write!: a burst of 300 writes fits a user-write-buffer queue with no
   consumer draining it → nothing is closed, the entry stays registered"
  (reset! !user-chans {"u1" {:chan (chan user-write-buffer)}})
  (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1 :flow nil}}})
  (with-redefs [d*/close-sse! (spy/spy)]
-   (dotimes [_ 300] (enqueue-write! "cid-1" "u1" ::sse-1 (fn [] :written)))
+   (dotimes [_ 300] (enqueue-write! "cid-1" "u1" ::sse-1 write-thunk))
    (spy/not-called? d*/close-sse!) := true
    @!connections := {"cid-1" {"u1" {:sse-gen ::sse-1 :flow nil}}})
  (reset! !user-chans {})
- (reset! !connections {})
-
- "enqueue-write!: a full channel whose stream close throws → enqueue-write!
-  still returns, and the entry is removed"
- (def ^:private full-ch-2 (chan 1))
- (put! full-ch-2 ::earlier-write)
- (reset! !user-chans {"u1" {:chan full-ch-2}})
- (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1 :flow nil}}})
- (with-redefs [d*/close-sse! (spy/spy (fn [_] (throw (ex-info "Broken pipe" {}))))]
-   (enqueue-write! "cid-1" "u1" ::sse-1 (fn [] :written)) := nil
-   @!connections := {"cid-1" {}})
- (reset! !user-chans {})
- (reset! !connections {})
-
- "enqueue-write!: no channel for the user → nothing is enqueued"
- (reset! !user-chans {})
- (with-redefs [traced-write        (spy/spy)
-               close-stale-stream! (spy/spy)]
-   (enqueue-write! "cid-1" "u1" ::sse-1 (fn [] :written)) := nil
-   (spy/not-called? traced-write) := true
-   (spy/not-called? close-stale-stream!) := true))
+ (reset! !connections {}))
 
 (def superseded-event
   "The SSE event a replaced stream gets just before the server closes it.
@@ -429,11 +657,6 @@
    again. Without it, two tabs of the same user on the same component-id would
    take the connection from each other every couple of seconds."
   "datastar-nds-superseded")
-
-(defn- start-virtual!
-  "Runs f on a virtual thread of its own. A seam: the tests run f inline."
-  [f]
-  (Thread/startVirtualThread f))
 
 (defn- supersede-stream!
   "Tells a replaced stream it was superseded, then closes it. Without the close
@@ -454,12 +677,7 @@
          (log/trace ::superseded-send-failed
                     [:component-id component-id :user-id user-id :error (.getMessage e)]
                     nil)))
-     (try
-       (d*/close-sse! sse-gen)
-       (catch Throwable e
-         (log/trace ::superseded-close-failed
-                    [:component-id component-id :user-id user-id :error (.getMessage e)]
-                    nil))))))
+     (close-quietly! ::superseded-close-failed component-id user-id sse-gen))))
 
 (tests
  "supersede-stream!: the stream gets the superseded event, then is closed — on
@@ -499,10 +717,12 @@
    (register-connection! component component-id sse-gen logged-user nil))
   ([_component component-id sse-gen logged-user component-flow]
    (let [user-id (:user/id logged-user)
-         _       (ensure-user-chan! user-id)
          [old _] (swap-vals! !connections assoc-in [component-id user-id]
                              {:sse-gen sse-gen :flow component-flow})
          prior   (get-in old [component-id user-id])]
+     ;; after registering: an overflow retiring the user's queue meanwhile
+     ;; then sees this stream and leaves it a fresh queue
+     (ensure-user-chan! user-id)
      (when (and prior (not (identical? (:flow prior) component-flow)))
        (stop-flow-of! prior))
      (when (and prior (not (identical? (:sse-gen prior) sse-gen)))
@@ -560,11 +780,17 @@
    (spy/not-called? supersede-stream!) := true)
  (reset! !connections {}))
 
-(defn unregister-connection! [component component-id sse-gen logged-user]
+(defn unregister-connection!
+  "A stream's on-close: removes its entry (identity-guarded, stopping its
+   flow) and, once the user has no stream left, their write queue — also when
+   an overflow already removed this stream, so the fresh queue it may have
+   left behind does not outlive the user's last stream."
+  [_component component-id sse-gen logged-user]
   (let [user-id (:user/id logged-user)]
-    (when (remove-connection-if-current! component-id user-id sse-gen)
-      (when-not (user-has-connections? user-id @!connections)
-        (destroy-user-chan! user-id)))))
+    (remove-connection-if-current! component-id user-id sse-gen)
+    (when-not (user-has-connections? user-id @!connections)
+      (destroy-user-chan! user-id))
+    nil))
 
 (tests
  "register-connection!: a first connect registers the stream and its flow, and
@@ -623,15 +849,22 @@
    (spy/not-called? destroy-user-chan!) := true)
 
  "unregister-connection!: a stale stream (the old one's late on-close after a
-  reconnect) removes nothing → the user's write channel survives"
- (reset! !connections {"cid-1" {"user-b" {:sse-gen ::sse-b}}})
+  reconnect) removes nothing, and the user still has the new one → the user's
+  write channel survives"
+ (reset! !connections {"cid-1" {"user-a" {:sse-gen ::sse-new}}})
  (with-redefs [remove-connection-if-current! (spy/spy (constantly false))
-               user-has-connections?         (spy/spy)
                destroy-user-chan!            (spy/spy)]
    (unregister-connection! :comp "cid-1" ::sse-old {:user/id "user-a"}) := nil
    (spy/called-once-with? remove-connection-if-current! "cid-1" "user-a" ::sse-old) := true
-   (spy/not-called? user-has-connections?) := true
    (spy/not-called? destroy-user-chan!) := true)
+
+ "unregister-connection!: a stream an overflow already removed closes, and the
+  user has no stream left → the fresh queue the overflow left is destroyed"
+ (reset! !connections {"cid-1" {}})
+ (with-redefs [remove-connection-if-current! (spy/spy (constantly false))
+               destroy-user-chan!            (spy/spy)]
+   (unregister-connection! :comp "cid-1" ::sse-overflowed {:user/id "user-a"}) := nil
+   (spy/called-once-with? destroy-user-chan! "user-a") := true)
  (reset! !connections {}))
 
 ;;; Send infrastructure
@@ -659,6 +892,51 @@
   (for [[uid entry] (get @!connections component-id)]
     {:component-id component-id :user-id uid :sse-gen (:sse-gen entry)}))
 
+(defn- broadcast-patch!
+  "Enqueues one patch effect for every stream connected under component-id."
+  [component-id patch]
+  (doseq [target (connected-targets component-id)]
+    (enqueue-patch! ::broadcast-write-failed target patch)))
+
+(defn broadcast!
+  "Sends each `[:broadcast hiccup opts]` effect of `effects` (a component's
+   effects list) as a patch to every stream connected under component-id, on
+   each user's write queue; any other effect is not this fn's. The one-shot
+   path (/ds/nds/…) calls it, so a click can update everyone who has that
+   component-id open. Returns nil."
+  [component-id effects]
+  (doseq [[_ elements options] (filter #(= :broadcast (first %)) effects)]
+    (broadcast-patch! component-id [:patch elements (or options {})])))
+
+(tests
+ "broadcast!: each :broadcast effect goes, as a patch, to every stream under
+  the component-id (the sender's too); other effects and other ids are not
+  touched"
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse1} "u2" {:sse-gen ::sse2}}
+                       "cid-2" {"u3" {:sse-gen ::sse3}}})
+ (with-redefs [enqueue-patch! (spy/spy)]
+   (broadcast! "cid-1" [[:patch [:span "mine"] {}]
+                        [:broadcast [:div#count "3"] {:d*/selector "#count"}]
+                        [:broadcast [:p "no opts"]]
+                        [:patch-signals {:n 1} {}]]) := nil
+   (set (spy/calls enqueue-patch!))
+   := #{[::broadcast-write-failed {:component-id "cid-1" :user-id "u1" :sse-gen ::sse1}
+         [:patch [:div#count "3"] {:d*/selector "#count"}]]
+        [::broadcast-write-failed {:component-id "cid-1" :user-id "u2" :sse-gen ::sse2}
+         [:patch [:div#count "3"] {:d*/selector "#count"}]]
+        [::broadcast-write-failed {:component-id "cid-1" :user-id "u1" :sse-gen ::sse1}
+         [:patch [:p "no opts"] {}]]
+        [::broadcast-write-failed {:component-id "cid-1" :user-id "u2" :sse-gen ::sse2}
+         [:patch [:p "no opts"] {}]]}
+   (spy/call-count enqueue-patch!) := 4)
+
+ "broadcast!: nobody connected under the component-id → nothing is sent"
+ (reset! !connections {"cid-2" {"u3" {:sse-gen ::sse3}}})
+ (with-redefs [enqueue-patch! (spy/spy)]
+   (broadcast! "cid-1" [[:broadcast [:div] {}]]) := nil
+   (spy/not-called? enqueue-patch!) := true)
+ (reset! !connections {}))
+
 (defn send-replies!
   "Dispatches a seq of component-responses to a single SSE client.
    Each response is a vector like [:patch elements options].
@@ -674,8 +952,7 @@
         :patch     (enqueue-patch! ::patch-write-failed
                                    {:component-id component-id :user-id user-id :sse-gen sse-gen}
                                    patch)
-        :broadcast (doseq [target (connected-targets component-id)]
-                     (enqueue-patch! ::broadcast-write-failed target patch))
+        :broadcast (broadcast-patch! component-id patch)
         (log/trace ::unknown-effect
                    [:effect-name effect-name
                     :effect-args (rest response)]
@@ -1311,7 +1588,7 @@
 
 (defn send-heartbeat!
   "Enqueues an inert keep-alive write to every open connection, reusing the
-   per-user write channel + stale-drop semantics of send-replies!."
+   per-user write queue + registry/overflow semantics of send-replies!."
   []
   (doseq [[component-id user-map]   @!connections
           [user-id {:keys [sse-gen]}] user-map]
@@ -1399,3 +1676,85 @@
  (spy/calls ui-handler)
  := [[["cid-1" "u1" [[:patch [:div "fail"] {}]]]]
      [["cid-2" "u2" [[:patch [:div "ok"] {}]]]]])
+
+;; The overflow end to end, on real queues: only the SSE close, the flows'
+;; stop and the virtual thread are stubbed. Each stubs `send-heartbeat!` too:
+;; the real heartbeat thread runs for the whole JVM and would otherwise
+;; enqueue onto the fake streams these tests register.
+(tests
+ "a FULL queue means the user's consumer is behind: EVERY stream of that user
+  is unregistered, its flow stopped and the stream closed (the healthy one
+  too: it shares the queue and lost writes); other users are untouched; the
+  queue is retired (closed and emptied: the write it held never runs) and
+  the user has no queue left"
+ (def ^:private overflow-ch (chan 1))
+ (def ^:private held-write (spy/spy))
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1 :flow ::flow-1}
+                                "u2" {:sse-gen ::sse-2 :flow ::flow-2}}
+                       "cid-2" {"u1" {:sse-gen ::sse-1b :flow ::flow-1b}}})
+ (reset! !user-chans {"u1" {:chan overflow-ch}})
+ (with-redefs [send-heartbeat!          (constantly nil)
+               start-virtual!           (fn [f] (f))
+               d*/close-sse!            (spy/spy)
+               process-event/stop-flow! (spy/spy)]
+   (enqueue-write! "cid-1" "u1" ::sse-1 held-write)
+   (enqueue-write! "cid-2" "u1" ::sse-1b (fn [] :overflows))
+   (set (map first (spy/calls d*/close-sse!))) := #{::sse-1 ::sse-1b}
+   (set (map first (spy/calls process-event/stop-flow!))) := #{::flow-1 ::flow-1b})
+ @!connections := {"cid-1" {"u2" {:sse-gen ::sse-2 :flow ::flow-2}} "cid-2" {}}
+ (poll! overflow-ch) := nil
+ (offer! overflow-ch (fn [])) := false
+ (spy/not-called? held-write) := true
+ (get @!user-chans "u1") := nil
+
+ "a reconnect after the overflow gets a FRESH queue, never the full one; its
+  close leaves the user no queue"
+ (with-redefs [send-heartbeat! (constantly nil)]
+   (register-connection! :comp "cid-1" ::sse-1-new {:user/id "u1"})
+   (def ^:private fresh-ch (get-in @!user-chans ["u1" :chan]))
+   (some? fresh-ch) := true
+   (identical? fresh-ch overflow-ch) := false
+   (unregister-connection! :comp "cid-1" ::sse-1-new {:user/id "u1"}))
+ (get @!user-chans "u1") := nil
+
+ "a stream that registered while the queue was full keeps going, on a fresh
+  queue: only the streams behind the full one are closed"
+ (def ^:private mid-ch (chan 1))
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-1 :flow nil}}
+                       "cid-2" {"u1" {:sse-gen ::sse-reconnected :flow nil}}})
+ (reset! !user-chans {"u1" {:chan mid-ch}})
+ (with-redefs [send-heartbeat!      (constantly nil)
+               start-virtual!       (fn [f] (f))
+               start-user-consumer! (spy/spy)
+               d*/close-sse!        (spy/spy)
+               ;; the snapshot taken before ::sse-reconnected registered
+               user-streams         (constantly [["cid-1" ::sse-1]])]
+   (enqueue-write! "cid-1" "u1" ::sse-1 (fn [] :fits))
+   (enqueue-write! "cid-1" "u1" ::sse-1 (fn [] :overflows))
+   (spy/calls d*/close-sse!) := [[::sse-1]])
+ @!connections := {"cid-1" {} "cid-2" {"u1" {:sse-gen ::sse-reconnected :flow nil}}}
+ (def ^:private after-ch (get-in @!user-chans ["u1" :chan]))
+ (some? after-ch) := true
+ (identical? mid-ch after-ch) := false
+ (reset! !user-chans {})
+ (reset! !connections {})
+
+ "a write queued for a stream that has since closed renders nothing; the
+  user's other stream still gets its own"
+ (def ^:private closed-stream-write (spy/spy))
+ (def ^:private live-stream-write (spy/spy))
+ (def ^:private shared-ch (chan 10))
+ (reset! !connections {"cid-1" {"u1" {:sse-gen ::sse-a :flow nil}}
+                       "cid-2" {"u1" {:sse-gen ::sse-b :flow nil}}})
+ (reset! !user-chans {"u1" {:chan shared-ch}})
+ (with-redefs [send-heartbeat! (constantly nil)]
+   (enqueue-write! "cid-1" "u1" ::sse-a closed-stream-write)
+   (enqueue-write! "cid-2" "u1" ::sse-b live-stream-write)
+   ;; ::sse-a closes (its on-close); the user keeps ::sse-b, so the queue stays
+   (unregister-connection! :comp "cid-1" ::sse-a {:user/id "u1"})
+   ((poll! shared-ch))
+   ((poll! shared-ch)))
+ (spy/not-called? closed-stream-write) := true
+ (spy/called-once? live-stream-write) := true
+ (reset! !user-chans {})
+ (reset! !connections {}))
